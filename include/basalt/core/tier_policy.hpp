@@ -86,6 +86,16 @@ inline Homes plan_homes(int n_expert, int main_slots, int peer_slots, int ram_sl
     return h;
 }
 
+/// `plan_homes`'s `ram_cap` from the machine's places per layer (`cap_places`, one of them the swap spare): 0 when the
+/// main card keeps its homes whatever RAM has (`keep_homes`: a unified-memory GPU, a model that keeps them, or
+/// `--expert-homes keep`), -1 when the tier's RAM size was given (`ram_given`), else the places less the spare.
+inline int homes_ram_cap(bool keep_homes, bool ram_given, uint64_t cap_places) {
+    if (keep_homes) return 0;
+    if (ram_given) return -1;
+    const uint64_t places = cap_places > 0 ? cap_places - 1 : 0;
+    return (int) (places < (1u << 20) ? places : (1u << 20));
+}
+
 /// Host RAM room a tier covering `n_layers` of the model's `total_layers` MoE layers counts toward `plan_homes`'s
 /// `ram_cap` (the whole machine's expert RAM room shared proportionally by layer count). When this tier owns every
 /// layer (`total_layers <= n_layers`, including `total_layers == 0`), returns `whole_room` unchanged.

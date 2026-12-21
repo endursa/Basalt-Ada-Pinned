@@ -355,6 +355,9 @@ expert-profile-save-every.doc = {type = "minutes", default = "10 (`0` = on exit 
 expert-cache.flag = {value = "N|auto", type = "custom", default = 0}
 expert-cache.help = "keep N expert blobs resident in VRAM and compute their rows on the\nGPU.  Default auto with an expert profile.  auto = as many as fit in the VRAM\nleft after the weights, the session and --vram-reserve-mib"
 expert-cache.doc = {type = "`auto` or a count", default = "`auto`", text = "Expert blobs kept in VRAM. `auto` takes what fits after weights, session and reserve. A count is honoured exactly or the start is refused with a one-line message (what fits, the free VRAM, the reserve); it is never trimmed."}
+expert-homes.flag = {value = "auto|keep", type = "choice", choices = ["auto", "keep"], default = "auto", error = "--expert-homes: auto or keep", models = ["mistral5"]}
+expert-homes.help = "keep: the main card keeps its expert homes and RAM holds only the experts it\ndoes not, even where RAM could hold every expert (copies-only).  auto (the\ndefault): copies-only where RAM is roomy"
+expert-homes.doc = {type = "`auto`, `keep`", default = "`auto`", text = "`keep`: the main card holds its experts and RAM only the rest, never a RAM copy of every expert. `auto`: where RAM can hold every expert and as many again as the card would home, the card holds copies only, which decode slower."}
 vram-reserve-mib.flag = {value = "N", type = "int", default = 0, label = "reserve"}
 vram-reserve-mib.help = [
   {usage = "--vram-reserve-mib N", text = "VRAM left free on the primary GPU for graphs, scratch and the head when\n--expert-cache auto sizes the tier. The value given is kept on every model (0\nincluded); unset, each model leaves its own spare. A model\nraises a value below the floor it needs (128 MiB; 256 on Windows and WSL2)\nand the start log says so", pad = 2},

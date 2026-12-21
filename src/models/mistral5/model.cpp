@@ -474,6 +474,7 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, uint64_t need, uint
     }
     s.expert_cache = req.expert_cache;
     s.resident_budget = req.resident_budget;
+    s.keep_homes = req.keep_expert_homes;   // --expert-homes keep: no copies-only start, however roomy RAM is
     s.pool_workers = req.pool_workers;
     s.pool_affinity = req.pool_affinity;
     s.pool_affinity_given = req.pool_affinity_given;

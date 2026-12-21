@@ -377,6 +377,19 @@ bool ExpertTier::land_ram(std::string& err) {
                             : s_.layers[(size_t) l].blob_bytes * (uint64_t) cover_;
     basalt::log::info(s_.area.c_str(), "RAM expert tier %.1f GiB (%d of %d experts per layer) loaded in %.1f s",
                  (double) loaded_bytes / 1073741824.0, cover_, n_expert_, s);
+    {
+        // how the RAM tier is held: registered with CUDA (the card reads it by DMA), only locked, or pageable
+        uint64_t registered = 0, locked_only = 0;
+        for (const core::RamPin& p : ram_pins_) {
+            registered += p.registered_bytes;
+            if (p.registered_bytes == 0) locked_only += p.locked_bytes;
+        }
+        const uint64_t held = std::min(loaded_bytes, registered + locked_only);
+        basalt::log::info(s_.area.c_str(), "RAM expert tier held: %.2f GiB CUDA-pinned, %.2f GiB locked only, %.2f GiB pageable",
+                          (double) std::min(registered, loaded_bytes) / 1073741824.0,
+                          (double) (held - std::min(registered, held)) / 1073741824.0,
+                          (double) (loaded_bytes - held) / 1073741824.0);
+    }
     return true;
 }
 
