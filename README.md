@@ -31,7 +31,7 @@ The pin cap does not change how much RAM is free: the experts sit in RAM either 
 - **`--expert-homes auto|keep`:** `keep` makes the main card hold fixed expert homes instead of copies only. The KV pool's pages are held before homes are placed, the homes are sized for the smallest prompt chunk, and a long prompt can borrow the copies beside the homes. `auto` (the default) is unchanged upstream behaviour.
 - **Start-up logs** for the expert placement, pinned against pageable RAM, the tier plan and VRAM along the start.
 - **No `--vram-reserve-mib` workaround needed** for Mistral 5 Nano in copies-only mode: the KV cache and long prompts take their room by lending copies.
-- **Windows commit limit (v0.10):** v0.10 counts the commit charge as available RAM, and Windows also charges VRAM to it, so a 95B model on 64 GB RAM needs about 80 GB of commit. With a small system-managed page file the load stops before Windows grows the file. A fixed page file (e.g. 32 - 64 GB) avoids that; a `--commit-check grow|strict|off` switch that counts the page file's growth room is in progress.
+- **Windows commit limit (v0.10):** v0.10 counts the commit charge as available RAM, and Windows also charges VRAM to it, so a 95B model on 64 GB RAM needs about 80 GB of commit. With a small system-managed page file the load stops before Windows grows the file. `--commit-check grow` (the default in this fork, on the v0.10 branch) counts what the page files can still grow by, up to their maximum and the disk's free space; `strict` is the v0.10 reading, `off` reads physical RAM only. A fixed page file (e.g. 32 - 64 GB) also avoids the stop.
 
 ### Branches
 
