@@ -345,12 +345,10 @@ namespace {
 constexpr uint64_t kNvmlHeadroom = 512ull << 20;
 constexpr uint64_t kNvmlPinRatio = 24;
 
+std::atomic<uint64_t> g_pin_cap_given{0};
+
 uint64_t host_vmm_cap(uint64_t budget, bool shared) {
-    const uint64_t total_ram = platform::total_physical_memory();
-    const uint64_t safety =
-        shared ? (total_ram > 0 ? std::clamp<uint64_t>(total_ram / 12, 2ull << 30, 16ull << 30) : (4ull << 30))
-               : (3072ull << 20);
-    return budget > safety ? budget - safety : 0;
+    return host_vmm_cap_for(budget, shared, platform::total_physical_memory(), g_pin_cap_given.load(std::memory_order_relaxed));
 }
 
 struct HostVmmTrack {
@@ -381,6 +379,9 @@ uint64_t aggregate_vmm_room(bool shared) {
     return cap > pinned ? cap - pinned : 0;
 }
 }  // namespace
+
+void set_host_pin_cap(uint64_t bytes) { g_pin_cap_given.store(bytes, std::memory_order_relaxed); }
+uint64_t host_pin_cap_given() { return g_pin_cap_given.load(std::memory_order_relaxed); }
 
 uint64_t host_vmm_peer_reserve(int device, uint64_t reserve, uint64_t bytes, uint64_t unit) {
     if constexpr (!platform::kBoundHostRegistration) return 0;
@@ -449,7 +450,9 @@ bool RamAllocation::allocate(uint64_t bytes, bool pin, bool huge, bool all_devic
             uint64_t budget = 0;
             std::string why;
             const bool known = host_vmm_pin_budget(budget, why, /*all_devices=*/shared);
-            const uint64_t host_cap = known ? host_vmm_cap(budget, shared) : ~uint64_t(0);
+            const uint64_t given = g_pin_cap_given.load(std::memory_order_relaxed);
+            const uint64_t host_cap = given ? given : known ? host_vmm_cap(budget, shared) : ~uint64_t(0);
+            if (given) why = "--pin-cap-gib (replaces: " + why + ")";
             uint64_t cur_safe = host_cap;
             // On WDDM, mapping host VMM pages into a GPU context can hit a hidden local VidMm residency ceiling
             // that cudaMemGetInfo() does not deduct incrementally until it abruptly fails with code 2 (out of memory).

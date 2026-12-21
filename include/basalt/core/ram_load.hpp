@@ -5,6 +5,7 @@
 
 #include "basalt/platform/memory.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -89,6 +90,19 @@ bool host_pin_budget(uint64_t& limit, std::string& why);
 /// DXGI non-local pin budget for host VMM allocations (`cuMemCreate(HOST)`), capped at WDDM's
 /// 50% physical-RAM shared-memory commit ceiling.  `all_devices` queries the shared multi-adapter allowance.
 bool host_vmm_pin_budget(uint64_t& limit, std::string& why, bool all_devices = false);
+
+/// The host VMM pin cap where registration is bound (Windows): `given` (--pin-cap-gib) when set; else `budget` (the
+/// WDDM non-local budget, at most half the RAM) less a safety: 3 GiB on one card, RAM/12 within 2..16 GiB shared.
+inline uint64_t host_vmm_cap_for(uint64_t budget, bool shared, uint64_t total_ram, uint64_t given) {
+    if (given > 0) return given;
+    const uint64_t safety =
+        shared ? (total_ram > 0 ? std::clamp<uint64_t>(total_ram / 12, 2ull << 30, 16ull << 30) : (4ull << 30))
+               : (3072ull << 20);
+    return budget > safety ? budget - safety : 0;
+}
+/// --pin-cap-gib N: the host VMM pin cap given, which replaces the computed one (0: computed). Set before any load.
+void set_host_pin_cap(uint64_t bytes);
+uint64_t host_pin_cap_given();
 /// Extra peer headroom for shared host VMM when each peer byte replaces one byte of a RAM tier of `bytes`.
 /// The peer takes whole multiples of `unit`. Zero when the reserve suffices or the budget is unknown.
 uint64_t host_vmm_peer_reserve(int device, uint64_t reserve, uint64_t bytes, uint64_t unit);
