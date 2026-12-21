@@ -35,9 +35,10 @@ constexpr int kSmemBytes = kNS * (kAStage + kBStage);   // 70656 B (< 99 KiB)
 // low and high nibbles of the same 4 bytes, each moved into place by a shift and a mask.
 constexpr int kB4Block = 17;
 constexpr int kB4Row = 4 * kB4Block;                      // 68 B a row a stage
-constexpr int kB4Stage = kBR * kB4Row;                    // 8704 B
+constexpr int kB4CmRowStride = 76;                       // column-major weights' tile row: 4 scales, 64 B of codes, 8 B pad
+constexpr int kB4Stage = kBR * kB4CmRowStride;            // 9728 B; holds kBR * kB4Row too
 constexpr int kNS4 = 2;
-constexpr int kSmemBytes4 = kNS4 * (kAStage + kB4Stage);   // 51200 B
+constexpr int kSmemBytes4 = kNS4 * (kAStage + kB4Stage);   // 53248 B
 
 void ck(const char* what) {
     const cudaError_t e = cudaGetLastError();
@@ -252,7 +253,63 @@ __device__ __forceinline__ int b_tile_row(int warp_n, int r) {
     return SWIGLU ? (r < 2 ? warp_n * 16 + r * 8 : 64 + warp_n * 16 + (r - 2) * 8) : warp_n * 32 + r * 8;
 }
 
-template <bool GATHER, bool SWIGLU, bool W4>
+// Column-major MXFP4 weights (Product::colmajor_w4): group cg of 32 columns is at cg * (w_rows * 17) - the w_rows
+// rows' UE8M0 scales, then its 32 columns of w_rows / 2 bytes, byte ch * 32 + k of a column holding row ch * 64 + k's
+// E2M1 code (low nibble) and row ch * 64 + 32 + k's (high). A stage's weights come through registers: a thread loads 16
+// bytes of the tile's 64 in columns m and m + 16 of one group (32 rows' nibble pairs), the first warp the scales, and
+// cm_store writes them transposed into a [128 rows][4 scales | 4 x 16 B of pairs] tile, the bytes of the row-major
+// blocks in the order the MMA reads them, so the products are those of the row-major layout bit for bit.
+struct CmRegs {
+    uint4 a, b, sc;
+};
+__device__ __forceinline__ uint4 ld_cg_u4(const void* p) {
+    uint4 r;
+    asm volatile("ld.global.cg.v4.u32 {%0,%1,%2,%3}, [%4];\n" : "=r"(r.x), "=r"(r.y), "=r"(r.z), "=r"(r.w) : "l"(p));
+    return r;
+}
+__device__ __forceinline__ void cm_load(CmRegs& r, const uint8_t* w_src, int64_t w_rows, int kt, int rb) {
+    const int t = threadIdx.x, gi = t >> 6, m = (t >> 2) & 15, part = t & 3;
+    const size_t gbytes = (size_t) w_rows * kB4Block, cstride = (size_t) w_rows / 2;
+    const uint8_t* col = w_src + (size_t) (kt * 4 + gi) * gbytes + (size_t) w_rows + (size_t) rb * 64 + part * 16;
+    r.a = ld_cg_u4(col + (size_t) m * cstride);
+    r.b = ld_cg_u4(col + (size_t) (m + 16) * cstride);
+    if (t < 32) r.sc = ld_cg_u4(w_src + (size_t) (kt * 4 + (t >> 3)) * gbytes + (size_t) rb * kBR + (t & 7) * 16);
+}
+// Byte row_in_4 of the word held by lanes base_lane + {0, 1, 2, 3} * stride, gathered into one word.
+__device__ __forceinline__ uint32_t cm_xpose4(uint32_t v, int base_lane, int stride, int row_in_4) {
+    const uint32_t v0 = __shfl_sync(0xffffffffu, v, base_lane);
+    const uint32_t v1 = __shfl_sync(0xffffffffu, v, base_lane + stride);
+    const uint32_t v2 = __shfl_sync(0xffffffffu, v, base_lane + 2 * stride);
+    const uint32_t v3 = __shfl_sync(0xffffffffu, v, base_lane + 3 * stride);
+    const uint32_t sel = 0x0040u + (uint32_t) row_in_4 * 0x0011u;
+    return __byte_perm(__byte_perm(v0, v1, sel), __byte_perm(v2, v3, sel), 0x5410u);
+}
+// Every thread of the block takes part (warp shuffles), live warp or not.
+__device__ __forceinline__ void cm_store(const CmRegs& r, uint8_t* bs) {
+    const int t = threadIdx.x, lane = t & 31;
+    const int gi = t >> 6, m = (t >> 2) & 15, mg = m >> 2, m2 = m & 3, part = t & 3;
+    const int row0 = (part >> 1) * 64 + (part & 1) * 16 + m2;
+    const int col_off = 4 + gi * 16 + mg * 4;
+    const int base_lane = lane & ~12;
+    const uint32_t A[4] = {r.a.x, r.a.y, r.a.z, r.a.w}, B[4] = {r.b.x, r.b.y, r.b.z, r.b.w};
+#pragma unroll
+    for (int w = 0; w < 4; ++w) {
+        // a row's byte: column m's code low, column m + 16's high; four adjacent columns transposed into one word
+        const uint32_t lo = (A[w] & 0x0F0F0F0Fu) | ((B[w] & 0x0F0F0F0Fu) << 4);
+        const uint32_t hi = ((A[w] >> 4) & 0x0F0F0F0Fu) | (B[w] & 0xF0F0F0F0u);
+        *reinterpret_cast<uint32_t*>(bs + (row0 + 4 * w) * kB4CmRowStride + col_off) = cm_xpose4(lo, base_lane, 4, m2);
+        *reinterpret_cast<uint32_t*>(bs + (row0 + 32 + 4 * w) * kB4CmRowStride + col_off) = cm_xpose4(hi, base_lane, 4, m2);
+    }
+    if (t < 32) {
+        const uint32_t S[4] = {r.sc.x, r.sc.y, r.sc.z, r.sc.w};
+        const int gi_s = t >> 3, blk_s = t & 7;
+#pragma unroll
+        for (int w = 0; w < 4; ++w)
+            *reinterpret_cast<uint32_t*>(bs + (blk_s * 16 + 4 * w + gi_s) * kB4CmRowStride) = cm_xpose4(S[w], blk_s, 8, gi_s);
+    }
+}
+
+template <bool GATHER, bool SWIGLU, bool W4, bool CM = false>
 __device__ __forceinline__ void load_stage(int stage, int kt, uint8_t* smem, const int32_t* tok_s, int ntiles,
                                            int brow0, int cnt, int first, const uint8_t* a_codes,
                                            const uint8_t* a_scales, int w_cols, const uint8_t* w_src,
@@ -270,6 +327,7 @@ __device__ __forceinline__ void load_stage(int stage, int kt, uint8_t* smem, con
         const int src_row = GATHER ? tok_s[r] : (brow0 + (first + r < cnt ? r : 0));
         cp_async4(as + kACodeBytes + r * 4, a_scales + (size_t) src_row * (size_t) (w_cols >> 5) + (size_t) kt * 4);
     }
+    if constexpr (CM) return;   // the weights come through registers (cm_load / cm_store)
     if constexpr (W4) {
         for (int i = threadIdx.x; i < kBR * (kB4Row / 4); i += kThreads) {
             const int row = i / (kB4Row / 4), w = i - row * (kB4Row / 4);
@@ -286,8 +344,9 @@ __device__ __forceinline__ void load_stage(int stage, int kt, uint8_t* smem, con
     }
 }
 
-template <bool GATHER, bool SWIGLU, bool W4>
+template <bool GATHER, bool SWIGLU, bool W4, bool CM = false>
 __global__ __launch_bounds__(kThreads, 1) void gemm_kernel(const GemmArgs a) {
+    static_assert(!CM || (W4 && !SWIGLU), "column-major weights: MXFP4, the plain product");
     extern __shared__ __align__(1024) uint8_t smem[];
     __shared__ int32_t tok_s[kBT];
 
@@ -340,18 +399,29 @@ __global__ __launch_bounds__(kThreads, 1) void gemm_kernel(const GemmArgs a) {
 #pragma unroll
     for (int s0 = 0; s0 < NS - 1; ++s0) {
         if (s0 < nkt)
-            load_stage<GATHER, SWIGLU, W4>(s0, s0, smem, tok_s, ntiles, brow0, cnt, first, a.a_codes, a.a_scales, a.w_cols,
+            load_stage<GATHER, SWIGLU, W4, CM>(s0, s0, smem, tok_s, ntiles, brow0, cnt, first, a.a_codes, a.a_scales, a.w_cols,
                                        w_src, row_bytes, rb, a.half);
         cp_commit();
+    }
+    // Column-major weights: stage 0's into its tile now; stage kt + 1's loads are in flight across stage kt's MMAs and
+    // written into the other tile after them (its last reads were before this stage's barrier, the next after the next).
+    const int64_t w_rows_all = (int64_t) gridDim.x * kBR;
+    [[maybe_unused]] CmRegs cm;
+    if constexpr (CM) {
+        cm_load(cm, w_src, w_rows_all, 0, rb);
+        cm_store(cm, smem + NS * kAStage);
     }
 
     for (int kt = 0; kt < nkt; ++kt) {
         if (kt + NS - 1 < nkt)
-            load_stage<GATHER, SWIGLU, W4>((kt + NS - 1) % NS, kt + NS - 1, smem, tok_s, ntiles, brow0, cnt, first,
+            load_stage<GATHER, SWIGLU, W4, CM>((kt + NS - 1) % NS, kt + NS - 1, smem, tok_s, ntiles, brow0, cnt, first,
                                        a.a_codes, a.a_scales, a.w_cols, w_src, row_bytes, rb, a.half);
         cp_commit();
         cp_wait<NS - 1>();
         __syncthreads();
+        if constexpr (CM) {
+            if (kt + 1 < nkt) cm_load(cm, w_src, w_rows_all, kt + 1, rb);
+        }
 
         if (live) {
             const int st = kt % NS;
@@ -371,7 +441,11 @@ __global__ __launch_bounds__(kThreads, 1) void gemm_kernel(const GemmArgs a) {
             for (int r = 0; r < 4; ++r) {
                 const int sr = b_tile_row<SWIGLU>(warp_n, r) + group;
                 unsigned v;
-                if constexpr (W4) {   // the row's 4 raw blocks: their scales at 0, 17, 34, 51
+                if constexpr (CM) {   // the row's four scales, then its four blocks' 16 bytes of pairs
+                    const uint8_t* p = bs + sr * kB4CmRowStride;
+                    bp[r] = p + 4;
+                    v = *reinterpret_cast<const uint32_t*>(p);
+                } else if constexpr (W4) {   // the row's 4 raw blocks: their scales at 0, 17, 34, 51
                     const uint8_t* p = bs + sr * kB4Row;
                     bp[r] = p;
                     v = (unsigned) p[0] | (unsigned) p[kB4Block] << 8 | (unsigned) p[2 * kB4Block] << 16 |
@@ -395,9 +469,14 @@ __global__ __launch_bounds__(kThreads, 1) void gemm_kernel(const GemmArgs a) {
                 for (int r = 0; r < 4; ++r) {
                     unsigned b0, b1;
                     if constexpr (W4) {   // bytes 4t..4t+3 of block KS's pairs (from a 4-byte-aligned row: funnel two words)
-                        constexpr int kOff = (KS * kB4Block + 1) & 3;
-                        const uint32_t* w = reinterpret_cast<const uint32_t*>(bp[r] + KS * kB4Block + 1 - kOff + 4 * tig);
-                        const uint32_t x = kOff ? __funnelshift_r(w[0], w[1], 8 * kOff) : w[0];
+                        uint32_t x;
+                        if constexpr (CM) {   // word-aligned in the column-major tile
+                            x = *reinterpret_cast<const uint32_t*>(bp[r] + KS * 16 + 4 * tig);
+                        } else {
+                            constexpr int kOff = (KS * kB4Block + 1) & 3;
+                            const uint32_t* w = reinterpret_cast<const uint32_t*>(bp[r] + KS * kB4Block + 1 - kOff + 4 * tig);
+                            x = kOff ? __funnelshift_r(w[0], w[1], 8 * kOff) : w[0];
+                        }
                         b0 = (x & 0x0F0F0F0Fu) << 2;   // E2M1 codes where the MMA reads them: bits 5..2
                         b1 = (x >> 2) & 0x3C3C3C3Cu;
                     } else {
@@ -424,7 +503,11 @@ __global__ __launch_bounds__(kThreads, 1) void gemm_kernel(const GemmArgs a) {
             for (int r = 0; r < 4; ++r) {
                 const int sr = b_tile_row<SWIGLU>(warp_n, r) + group;
                 unsigned v;
-                if constexpr (W4) {   // the row's 4 raw blocks: their scales at 0, 17, 34, 51
+                if constexpr (CM) {   // the row's four scales, then its four blocks' 16 bytes of pairs
+                    const uint8_t* p = bs + sr * kB4CmRowStride;
+                    bp[r] = p + 4;
+                    v = *reinterpret_cast<const uint32_t*>(p);
+                } else if constexpr (W4) {   // the row's 4 raw blocks: their scales at 0, 17, 34, 51
                     const uint8_t* p = bs + sr * kB4Row;
                     bp[r] = p;
                     v = (unsigned) p[0] | (unsigned) p[kB4Block] << 8 | (unsigned) p[2 * kB4Block] << 16 |
@@ -456,9 +539,14 @@ __global__ __launch_bounds__(kThreads, 1) void gemm_kernel(const GemmArgs a) {
                 for (int r = 0; r < 4; ++r) {
                     unsigned b0, b1;
                     if constexpr (W4) {   // bytes 4t..4t+3 of block KS's pairs (from a 4-byte-aligned row: funnel two words)
-                        constexpr int kOff = (KS * kB4Block + 1) & 3;
-                        const uint32_t* w = reinterpret_cast<const uint32_t*>(bp[r] + KS * kB4Block + 1 - kOff + 4 * tig);
-                        const uint32_t x = kOff ? __funnelshift_r(w[0], w[1], 8 * kOff) : w[0];
+                        uint32_t x;
+                        if constexpr (CM) {   // word-aligned in the column-major tile
+                            x = *reinterpret_cast<const uint32_t*>(bp[r] + KS * 16 + 4 * tig);
+                        } else {
+                            constexpr int kOff = (KS * kB4Block + 1) & 3;
+                            const uint32_t* w = reinterpret_cast<const uint32_t*>(bp[r] + KS * kB4Block + 1 - kOff + 4 * tig);
+                            x = kOff ? __funnelshift_r(w[0], w[1], 8 * kOff) : w[0];
+                        }
                         b0 = e2m1_e4m3x4(x & 0x0F0F0F0Fu);
                         b1 = e2m1_e4m3x4((x >> 4) & 0x0F0F0F0Fu);
                     } else {
@@ -487,6 +575,9 @@ __global__ __launch_bounds__(kThreads, 1) void gemm_kernel(const GemmArgs a) {
             step.template operator()<1>();
             step.template operator()<2>();
             step.template operator()<3>();
+        }
+        if constexpr (CM) {
+            if (kt + 1 < nkt) cm_store(cm, smem + NS * kAStage + ((kt + 1) % NS) * kB4Stage);
         }
         __syncthreads();
     }
@@ -728,7 +819,11 @@ void run(const Product& p, void* stream) {
         if (cudaFuncSetAttribute(gemm_kernel<true, false, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, kSmemBytes4) !=
                 cudaSuccess ||
             cudaFuncSetAttribute(gemm_kernel<false, false, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, kSmemBytes4) !=
-                cudaSuccess) {
+                cudaSuccess ||
+            cudaFuncSetAttribute(gemm_kernel<true, false, true, true>, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                 kSmemBytes4) != cudaSuccess ||
+            cudaFuncSetAttribute(gemm_kernel<false, false, true, true>, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                 kSmemBytes4) != cudaSuccess) {
             basalt::log::error("basalt", "prefill mxfp8: shared-memory opt-in failed");
             std::exit(1);
         }
@@ -765,13 +860,27 @@ void run(const Product& p, void* stream) {
     }
     const dim3 grid((unsigned) (p.w_rows / kBR), (unsigned) p.blocks);
     cudaStream_t s = (cudaStream_t) stream;
+    if (p.colmajor_w4 && !p.w_mxfp4) {
+        basalt::log::error("basalt", "prefill mxfp8: column-major weights take MXFP4 blocks");
+        std::exit(1);
+    }
     if (p.w_mxfp4) {
         if (p.swiglu) {
             basalt::log::error("basalt", "prefill mxfp8: MXFP4 weights take the plain product");
             std::exit(1);
         }
-        if (p.ids) gemm_kernel<true, false, true><<<grid, kThreads, kSmemBytes4, s>>>(a);
-        else       gemm_kernel<false, false, true><<<grid, kThreads, kSmemBytes4, s>>>(a);
+        // the column-major tiles load 16 bytes at a time from each group's scales and columns
+        if (p.colmajor_w4 && (p.w_off % 16 != 0 ||
+                              (!p.blobs && (p.stride % 16 != 0 || reinterpret_cast<uintptr_t>(p.base) % 16 != 0)))) {
+            basalt::log::error("basalt", "prefill mxfp8: column-major MXFP4 weights take 16-byte aligned matrices");
+            std::exit(1);
+        }
+        if (p.colmajor_w4) {
+            if (p.ids) gemm_kernel<true, false, true, true><<<grid, kThreads, kSmemBytes4, s>>>(a);
+            else       gemm_kernel<false, false, true, true><<<grid, kThreads, kSmemBytes4, s>>>(a);
+        }
+        else if (p.ids) gemm_kernel<true, false, true><<<grid, kThreads, kSmemBytes4, s>>>(a);
+        else            gemm_kernel<false, false, true><<<grid, kThreads, kSmemBytes4, s>>>(a);
     }
     else if (p.ids && p.swiglu)  gemm_kernel<true, true, false><<<grid, kThreads, kSmemBytes, s>>>(a);
     else if (!p.ids && p.swiglu) gemm_kernel<false, true, false><<<grid, kThreads, kSmemBytes, s>>>(a);
