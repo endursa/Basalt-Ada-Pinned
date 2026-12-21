@@ -1,5 +1,5 @@
 // Written by tools/flags/gen.py from data/flags.toml: edit the table and run it again.
-// table sha256 1a0864de8378ac839ad10056591f8df513b1c29ce03595223af8fcb26f4e0b5f
+// table sha256 862909fb3cd8614ce7b2b3910e9d364653cb86af60e13965e41627074b2141a4
 // models sha256 8da994fe0592292e7c7495e7cb43c620003b2486c91f23dd4f61484972a11b07
 //
 // BASALT_FLAG(id, name, kind, common, eq, models, min_models, min, choices, error, area)
@@ -14,6 +14,7 @@ BASALT_FLAG(adapt_decay, "--adapt-decay", F64, false, false, 0x1, 0x0, 0, "", ""
 BASALT_FLAG(adapt_every, "--adapt-every", Int, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(adapt_swaps, "--adapt-swaps", Int, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(checkpoint_pool_mib, "--checkpoint-pool-mib", CountMib, true, false, 0x0, 0x0, 0, "", "", "basalt")
+BASALT_FLAG(commit_check, "--commit-check", Choice, true, false, 0x0, 0x0, 0, "grow|strict|off", "--commit-check: grow, strict or off", "basalt")
 BASALT_FLAG(control_vector, "--control-vector", String, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(control_vector_layer_range, "--control-vector-layer-range", Custom, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(control_vector_scaled, "--control-vector-scaled", Custom, false, false, 0x1, 0x0, 0, "", "", "basalt")

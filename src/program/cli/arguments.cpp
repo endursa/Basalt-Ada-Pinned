@@ -265,6 +265,11 @@ std::optional<int> store_flag(const model::FlagRow& row, const model::FlagValue&
     }
     case Flag::expert_profile: o.expert_profile = text; break;
     case Flag::expert_homes: o.keep_expert_homes = text == "keep"; break;
+    case Flag::commit_check:
+        basalt::platform::set_commit_check(text == "off"      ? basalt::platform::CommitCheck::off
+                                           : text == "strict" ? basalt::platform::CommitCheck::strict
+                                                              : basalt::platform::CommitCheck::grow);
+        break;
     case Flag::pin_cap_gib: {
         const char* raw = args.next(row.name);
         char* end = nullptr;
@@ -356,6 +361,16 @@ std::optional<int> parse_options(int argc, char** argv, CommonOptions& o, const 
         return 2;
     }
     basalt::platform::set_ram_reserve((uint64_t) o.ram_reserve_mib << 20);
+#if defined(_WIN32)
+    if (basalt::platform::commit_check() == basalt::platform::CommitCheck::grow)
+        basalt::log::info("basalt", "commit check grow: the page files can grow by %s",
+                          basalt::platform::commit_growth_note().c_str());
+    else
+        basalt::log::info("basalt", "commit check %s",
+                          basalt::platform::commit_check() == basalt::platform::CommitCheck::off
+                              ? "off: the RAM checks read physical RAM only"
+                              : "strict: the RAM checks count only the commit free now");
+#endif
     basalt::core::set_host_pin_cap(o.pin_cap);
     if (o.pin_cap)
         basalt::log::info("basalt", "--pin-cap-gib %.1f: the RAM the experts page-lock, in place of the WDDM budget's cap",
