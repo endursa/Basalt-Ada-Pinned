@@ -12,6 +12,7 @@
 #include "models/mistral5/pack.hpp"
 #include "models/mistral5/vision.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -148,6 +149,12 @@ public:
     /// off the card, less what the open prompt path already holds; 0 when the card holds only copies, which a prompt
     /// borrows instead.
     uint64_t prompt_room() const;
+    /// --expert-homes keep: device bytes held for the KV pool since before the homes were placed; a growth of the caches
+    /// frees at least its bytes of them first (release_kv_hold), so the pages it maps were never the homes'.
+    uint64_t kv_hold_bytes() const;
+    void release_kv_hold(uint64_t bytes) const;
+    /// Logs the card's free memory at the first growth of the caches once (the diagnosis of a homes start's room).
+    bool first_growth_logged() const { return first_growth_logged_.exchange(true); }
 
 private:
     float* small(const std::string& name, uint64_t floats, core::LoadPlan& reads, int file, std::string& err);
@@ -186,6 +193,11 @@ private:
     int64_t ctx_ = kDefaultContext;
     int reserve_mib_ = 0;
     uint64_t prompt_reserve_bytes_ = 0;
+    static constexpr uint64_t kKvHoldChunk = 32ull << 20;
+    bool hold_kv(uint64_t bytes, std::string& err);
+    mutable std::vector<void*> kv_hold_;
+    mutable std::mutex kv_hold_mu_;
+    mutable std::atomic<bool> first_growth_logged_{false};
     std::unique_ptr<core::ExpertTier> tier_;
     std::unique_ptr<TierExperts> experts_;
     float* tier_rows_ = nullptr;

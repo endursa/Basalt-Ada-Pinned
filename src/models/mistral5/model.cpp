@@ -70,6 +70,7 @@ Mistral5Model::~Mistral5Model() {
     for (cudaEvent_t e : {fork_ev_, join_ev_})
         if (e) cudaEventDestroy(e);
     if (side_) cudaStreamDestroy(side_);
+    release_kv_hold(UINT64_MAX);
     if (stream_) cudaStreamDestroy(stream_);
     experts_.reset();   // its thread first, then the tier it reads
     tier_.reset();
@@ -416,7 +417,11 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
                                                             " MiB, " + std::to_string(free_b >> 20) +
                                                             " MiB available; lower --max-context or use --kv int8")};
     ctx_ = want;
+    // --expert-homes keep: homes are never lent, so the KV pool's pages are held before they are placed (hold_kv), and
+    // what the start takes on the card after it (kernel modules, cuBLAS, graphs) cannot leave the caches short
+    if (req.keep_expert_homes && !hold_kv(kv_pool_.pool.budget(), err)) return fail(err);
     if (!open_tier(req, need, free_b, reads, err)) return fail(err);
+    if (tier_->main_card_homes() == 0) release_kv_hold(UINT64_MAX);   // copies only: a growth borrows copies instead
     uint64_t on_card = 0;
     for (const core::ExpertTier::CardSlots& c : tier_->slots_by_card()) on_card += c.bytes;
     const int layers = (int) pack_.experts.size();
@@ -507,7 +512,9 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, uint64_t need, uint
     res.copies = need;
     // Prompt buffers for at least an 8K-row chunk and staging for a layer's two-ahead copies of off-card experts.
     const uint64_t prompt_room = PromptPath::reserve_bytes(g, ctx_);
-    res.homes = need + prompt_room;
+    // the held KV pages are off the card's free memory already: the homes leave the rest of `need` free
+    const uint64_t held = kv_hold_bytes();
+    res.homes = (need > held + kModuleRoom ? need - held : kModuleRoom) + prompt_room;
     res.per_off = 2 * slot;
     // attach() still needs the full sum for plan_ext(). On reclaim the session is already
     // backed, so a copies-only tier needs just the module allowance above its free floor.
@@ -557,7 +564,41 @@ model::Result Mistral5Model::attach(const model::LoadRequest& req, std::vector<s
     }
     for (auto& x : sessions)
         if (model::Result r = x->prepare(); !r.ok()) return r;
+    size_t fr = 0, tot = 0;
+    if (core::gpu_mem_info(&fr, &tot) != cudaSuccess) (void) cudaGetLastError();
+    basalt::log::info("basalt mistral5", "VRAM after attach: %.0f MiB free, KV hold %.0f MiB, prompt reserve %.0f MiB, VRAM reserve %d MiB",
+                      (double) fr / 1048576.0, (double) kv_hold_bytes() / 1048576.0, (double) prompt_reserve_bytes_ / 1048576.0,
+                      reserve_mib_);
     return {};
+}
+
+bool Mistral5Model::hold_kv(uint64_t bytes, std::string& err) {
+    const std::lock_guard<std::mutex> lk(kv_hold_mu_);
+    for (uint64_t held = 0; held < bytes; held += kKvHoldChunk) {
+        void* p = nullptr;
+        if (cudaMalloc(&p, (size_t) kKvHoldChunk) != cudaSuccess) {
+            (void) cudaGetLastError();
+            for (void* q : kv_hold_) cudaFree(q);
+            kv_hold_.clear();
+            err = "--expert-homes keep: the card cannot hold the KV pool's " + std::to_string(bytes >> 20) + " MiB before the homes";
+            return false;
+        }
+        kv_hold_.push_back(p);
+    }
+    return true;
+}
+
+uint64_t Mistral5Model::kv_hold_bytes() const {
+    const std::lock_guard<std::mutex> lk(kv_hold_mu_);
+    return (uint64_t) kv_hold_.size() * kKvHoldChunk;
+}
+
+void Mistral5Model::release_kv_hold(uint64_t bytes) const {
+    const std::lock_guard<std::mutex> lk(kv_hold_mu_);
+    for (uint64_t freed = 0; freed < bytes && !kv_hold_.empty(); freed += kKvHoldChunk) {
+        cudaFree(kv_hold_.back());
+        kv_hold_.pop_back();
+    }
 }
 
 uint64_t Mistral5Model::prompt_room() const {
