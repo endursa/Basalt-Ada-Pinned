@@ -518,6 +518,9 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, uint64_t need, uint
     // backed, so a copies-only tier needs just the module allowance above its free floor.
     res.beside_homes = res.homes - kModuleRoom;
     res.modules = kModuleRoom;
+    basalt::log::info("basalt mistral5", "tier plan (MiB): left free beside the homes %.0f (start %.0f, KV hold %.0f, prompt %.0f, modules %.0f), staging %.0f an expert off the card",
+                      (double) res.homes / kMiB, (double) need / kMiB, (double) held / kMiB, (double) prompt_room / kMiB,
+                      (double) kModuleRoom / kMiB, (double) res.per_off / kMiB);
     if (!tier_->open(res, tier_rows_, reads, err)) return false;
     stage_experts_ = g.n_expert;
     return true;
@@ -525,8 +528,19 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, uint64_t need, uint
 
 model::Result Mistral5Model::attach(const model::LoadRequest& req, std::vector<std::unique_ptr<model::ModelSession>>& sessions) {
     std::string err;
-    if (!tier_->attach(err) || !(experts_ = TierExperts::make(*this, *tier_, tier_rows_, err)))
-        return {model::Status::Error, "mistral5: " + err};
+    std::string steps;   // the card's free memory after each step of the start (where it went past its plan)
+    const auto step = [&steps](const char* what) {
+        size_t f = 0, t = 0;
+        if (core::gpu_mem_info(&f, &t) != cudaSuccess) (void) cudaGetLastError();
+        char b[96];
+        std::snprintf(b, sizeof b, "%s%s %.0f", steps.empty() ? "" : ", ", what, (double) f / 1048576.0);
+        steps += b;
+    };
+    step("before tier");
+    if (!tier_->attach(err)) return {model::Status::Error, "mistral5: " + err};
+    step("tier");
+    if (!(experts_ = TierExperts::make(*this, *tier_, tier_rows_, err))) return {model::Status::Error, "mistral5: " + err};
+    step("expert tables");
     // With homes on the card nothing can be lent, so the KV growth keeps the prompt's room free beside them. Copies-only,
     // a prompt borrows the copies (PromptPath::begin) and the floor stays the tier's own. The staging counts the experts
     // the card holds no copy of now: copies beside the homes that a shrink drops free far more than their staging takes
@@ -555,21 +569,27 @@ model::Result Mistral5Model::attach(const model::LoadRequest& req, std::vector<s
         basalt::kernels::mx_screen_pack(draft_head().w, (int) pack_.geo.n_embd, draft_head().rows, head_screen_, nullptr);
         if (cudaDeviceSynchronize() != cudaSuccess) return {model::Status::Error, "mistral5: the draft head's copy failed"};
     }
+    step("head");
     if (!shared_init(err)) return {model::Status::Error, "mistral5: " + err};
+    step("shared");
     for (int i = 0; i < slots_; ++i) {
         auto s = make_session(*this, err);
         if (!s) return {model::Status::Error, "mistral5: " + err};
         sessions.push_back(std::move(s));
     }
+    step("sessions");
     for (auto& x : sessions)
         if (model::Result r = x->prepare(); !r.ok()) return r;
+    step("prepared");
+    basalt::log::info("basalt mistral5", "VRAM free (MiB) through the start: %s; copies beside the homes %.0f MiB", steps.c_str(),
+                      (double) tier_->beside_bytes() / 1048576.0);
     size_t fr = 0, tot = 0;
     if (core::gpu_mem_info(&fr, &tot) != cudaSuccess) (void) cudaGetLastError();
     if (tier_->main_card_homes() > 0) {
         // What the start took past its plan comes out of the prompt's room, never the caches': the reserve is cut to what
         // is free above the floor (the path narrows its chunks or borrows the copies beside the homes for the rest).
         const uint64_t floor = tier_->free_floor() + kAttachMargin;
-        const uint64_t room = fr > floor ? (uint64_t) fr - floor : 0;
+        const uint64_t room = (fr > floor ? (uint64_t) fr - floor : 0) + tier_->beside_bytes();   // the copies beside the homes lend
         if (prompt_reserve_bytes_ > room) {
             basalt::log::warn("basalt mistral5", "prompt reserve cut from %.0f to %.0f MiB: the start took more of the card than it planned",
                               (double) prompt_reserve_bytes_ / 1048576.0, (double) room / 1048576.0);
@@ -613,7 +633,10 @@ void Mistral5Model::release_kv_hold(uint64_t bytes) const {
 
 uint64_t Mistral5Model::prompt_room() const {
     const uint64_t held = prompt_->held_bytes();
-    return prompt_reserve_bytes_ > held ? prompt_reserve_bytes_ - held : 0;
+    // the copies beside the homes stand in the prompt's room: a prompt gives them up (PromptPath::begin), the caches keep
+    // only the rest of it free
+    const uint64_t beside = tier_ && tier_->main_card_homes() > 0 ? tier_->beside_bytes() : 0;
+    return prompt_reserve_bytes_ > held + beside ? prompt_reserve_bytes_ - held - beside : 0;
 }
 
 }  // namespace basalt::models::mistral5

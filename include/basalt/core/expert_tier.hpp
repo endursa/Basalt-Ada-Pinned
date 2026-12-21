@@ -252,6 +252,12 @@ public:
     bool reclaim(std::string& err, bool restore = false, bool* no_room = nullptr);
     /// Whether lend() can give up part of the base arena (ExpertTierSpec::lend_segment, copies, a segmented arena).
     bool partial_lend() const { return !live_.empty(); }
+    /// The device bytes of the copies beside the base arena (0 when none are open): with homes on the card, what a prompt
+    /// can take back by shrink_beside_homes().
+    uint64_t beside_bytes() const { return ext_per_layer_ > 0 ? (uint64_t) ext_.bytes() : 0; }
+    /// With homes on the card (no partial lend): gives up the copies beside them for a prompt, the homes stay; grow()
+    /// opens them again. False when there are none.
+    bool shrink_beside_homes();
     /// Leaves `bytes` device bytes free above the floor by giving up the fewest slots: the ones beside the base arena,
     /// then each layer's last base slots in proportion to its share (the arena's tail holds every layer's last ones).
     /// First the most recently used experts of each layer move into the slots it keeps. False, with nothing given up,
