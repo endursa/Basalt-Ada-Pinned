@@ -12,14 +12,82 @@ uint64_t less_cma(uint64_t avail, uint64_t cma_free, uint64_t cma_total) {
 }
 }  // namespace
 
+namespace {
+std::atomic<int> g_commit_check{(int) CommitCheck::grow};
+}  // namespace
+
+void set_commit_check(CommitCheck mode) { g_commit_check = (int) mode; }
+CommitCheck commit_check() { return (CommitCheck) g_commit_check.load(); }
+
 #if defined(_WIN32)
 namespace {
-// The OS's own reading, before a container limit lowers it (available_memory). A failed query returns zeros.
+// SYSTEM_PAGEFILE_INFORMATION_EX (information class 144, Windows 8 and later): sizes in pages.
+struct PageFileInfoEx {
+    ULONG next;
+    ULONG total_size;
+    ULONG total_in_use;
+    ULONG peak_usage;
+    struct {
+        USHORT length, maximum_length;
+        PWSTR buffer;
+    } name;
+    ULONG minimum_size;
+    ULONG maximum_size;
+};
+
+/// The page files and what each can grow by; false when the OS gives no reading (grow then counts nothing).
+bool page_file_rooms(std::vector<PageFileRoom>& out, std::string* names = nullptr) {
+    using Query = LONG(NTAPI*)(ULONG, PVOID, ULONG, PULONG);
+    static const auto query = [] {
+        const HMODULE nt = GetModuleHandleA("ntdll.dll");
+        return nt ? (Query) (void*) GetProcAddress(nt, "NtQuerySystemInformation") : nullptr;
+    }();
+    if (!query) return false;
+    alignas(8) unsigned char buf[4096];
+    ULONG got = 0;
+    if (query(144, buf, sizeof buf, &got) < 0) return false;
+    if (got < sizeof(PageFileInfoEx)) return true;   // no page file: nothing grows
+    SYSTEM_INFO si{};
+    GetSystemInfo(&si);
+    const uint64_t page = si.dwPageSize;
+    for (size_t off = 0; off + sizeof(PageFileInfoEx) <= got;) {
+        const auto* e = (const PageFileInfoEx*) (buf + off);
+        PageFileRoom r;
+        r.size = (uint64_t) e->total_size * page;
+        r.maximum = (uint64_t) e->maximum_size * page;
+        // the name reads "\??\C:\pagefile.sys": its volume is the letter before the colon
+        wchar_t root[] = L"C:\\";
+        const size_t len = e->name.buffer ? e->name.length / sizeof(wchar_t) : 0;
+        if (len >= 6 && e->name.buffer[5] == L':') root[0] = e->name.buffer[4];
+        ULARGE_INTEGER free_bytes{};
+        r.disk_free = GetDiskFreeSpaceExW(root, &free_bytes, nullptr, nullptr) ? free_bytes.QuadPart : 0;
+        out.push_back(r);
+        if (names) {
+            char one[160];
+            std::snprintf(one, sizeof one, "%s%c: %.1f of %.1f GiB, %.1f GiB free on disk", names->empty() ? "" : "; ",
+                          (char) root[0], (double) r.size / 1073741824.0, (double) r.maximum / 1073741824.0,
+                          (double) r.disk_free / 1073741824.0);
+            *names += one;
+        }
+        if (e->next == 0) break;
+        off += e->next;
+    }
+    return true;
+}
+
+// The OS's own reading, before a container limit lowers it (available_memory), its commit as --commit-check counts it.
+// A failed query returns zeros.
 HostMemory os_memory() {
     MEMORYSTATUSEX ms{};
     ms.dwLength = sizeof ms;
     if (!GlobalMemoryStatusEx(&ms)) return {};
-    return commit_limited_memory((uint64_t) ms.ullAvailPhys, (uint64_t) ms.ullAvailPageFile);
+    const uint64_t phys = (uint64_t) ms.ullAvailPhys;
+    uint64_t commit = (uint64_t) ms.ullAvailPageFile;
+    const CommitCheck mode = commit_check();
+    if (mode == CommitCheck::off) commit = std::max(commit, phys);
+    std::vector<PageFileRoom> rooms;
+    if (mode == CommitCheck::grow && page_file_rooms(rooms)) commit = commit_growth_room(commit, rooms.data(), rooms.size());
+    return commit_limited_memory(phys, commit);
 }
 uint64_t os_available_memory() { return os_memory().available; }
 uint64_t os_pinnable_memory() { return os_available_memory(); }
@@ -309,6 +377,20 @@ std::atomic<uint64_t> g_ram_reserve{kDefaultRamReserveBytes};
 }  // namespace
 
 uint64_t ram_reserve() { return g_ram_reserve.load(); }
+
+std::string commit_growth_note() {
+#if defined(_WIN32)
+    std::vector<PageFileRoom> rooms;
+    std::string names;
+    if (!page_file_rooms(rooms, &names)) return "no page file reading: grow counts only the commit free now";
+    if (rooms.empty()) return "no page file: grow counts only the commit free now";
+    char head[64];
+    std::snprintf(head, sizeof head, "%.1f GiB (", (double) commit_growth_room(0, rooms.data(), rooms.size()) / 1073741824.0);
+    return head + names + ")";
+#else
+    return "not Windows: no commit check";
+#endif
+}
 
 void set_ram_reserve(uint64_t bytes) { g_ram_reserve = bytes; }
 

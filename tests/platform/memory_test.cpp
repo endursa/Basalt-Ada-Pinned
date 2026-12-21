@@ -91,6 +91,16 @@ int ram_reserve_cases() {
     }
     // A successful reading with no headroom must still reach the hard floor.
     fail |= capped_commit_available(gib(20), gib(4)) != gib(4);
+    // --commit-check grow: a page file adds what it can grow by, up to its maximum and its disk's free space.
+    {
+        const PageFileRoom fixed{gib(32), gib(32), gib(100)}, roomy{gib(7), gib(64), gib(100)}, full_disk{gib(7), gib(64), gib(5)};
+        const PageFileRoom both[] = {roomy, full_disk};
+        const bool ok = commit_growth_room(gib(1), nullptr, 0) == gib(1) && commit_growth_room(gib(1), &fixed, 1) == gib(1) &&
+                        commit_growth_room(gib(1), &roomy, 1) == gib(58) && commit_growth_room(gib(1), &full_disk, 1) == gib(6) &&
+                        commit_growth_room(0, both, 2) == gib(62);
+        std::printf("commit growth room: page files to their maximum and the disk -> %s\n", ok ? "ok" : "WRONG");
+        fail |= !ok;
+    }
     fail |= capped_commit_available(gib(4), gib(20)) != gib(4);
     for (const auto avail : {capped_commit_available(gib(8), 0), capped_commit_available(0, gib(8))}) {
         const auto level = ram_level(avail, reserve, ram_hard_floor(reserve), {}, 0);
