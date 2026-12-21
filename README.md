@@ -1,14 +1,10 @@
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/basalt-ada-lockup-dark.png"><img src="assets/basalt-ada-lockup-light.png" alt="Basalt-Ada" width="460"></picture></p>
+# Basalt-Ada-Pinned
 
-**Basalt-Ada** is the NVIDIA Ada Lovelace (`sm_89`) fork of [Basalt v0.10.0](https://github.com/jesdga95/basalt/tree/v0.10.0). It runs **Qwen3.8-Flash-Next**, **DeepSeek-V4.1-Flash**, **Qwen3.8-27B**, **Qwen4-35B-A3B**, **Qwen3.6-35B-A3B**, **Hy4-flash**, **Inkling 2 Mini**, **ERNIE-5.5-Flash**, **Gemma 4**, **GLM-5.3-Flash**, **Mistral 5 Nano** and **Muse Glimmer 1.5** locally on Linux and Windows x64. The main GPU must be an Ada Lovelace card (RTX 40-series). Mixture-of-experts models can keep additional experts in system RAM or on peer GPUs (including `-DPEER_AMPERE=ON` for `sm_86` peers). The server speaks the OpenAI and Anthropic APIs.
+**Basalt-Ada-Pinned** is a fork of [Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada), the NVIDIA Ada Lovelace (`sm_89`) fork of [Basalt](https://github.com/jesdga95/basalt). It is tuned for **Mistral 5 Nano (95B-A7B, MXFP4 pack) on Windows** with one 24 GB RTX 40-series card and 64 GB RAM: with `--pin-cap-gib`, every expert in system RAM is page-locked, which brings decode back to full speed. All other models and features are unchanged from Basalt-Ada (Qwen, DeepSeek, Gemma, GLM and more, on Linux and Windows x64; OpenAI and Anthropic APIs). The changes below are offered upstream.
 
 <p align="center"><img src="docs/img/frontend.gif" alt="The Basalt-Ada web UI while a reply streams" width="720"></p>
 
-Upstream: [KurrynDev13/Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada), based on [Basalt](https://github.com/jesdga95/basalt).
-
-## Basalt-Ada-Pinned: this fork
-
-> A personal fork of [KurrynDev13/Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada), tuned for **Mistral 5 Nano (95B-A7B, MXFP4 pack) on Windows** with one 24 GB card. Everything else is upstream Basalt-Ada; the changes below are offered upstream.
+## What this fork adds
 
 ### `--pin-cap-gib N`: page-lock all experts on Windows
 
@@ -44,7 +40,7 @@ The pin cap does not change how much RAM is free: the experts sit in RAM either 
 | [`ada-expert-placement-v010`](https://github.com/endursa/Basalt-Ada-Pinned/tree/ada-expert-placement-v010) | v0.10.0-ada.2 | current; CPU tests 122/122 |
 | [`ada-expert-placement`](https://github.com/endursa/Basalt-Ada-Pinned/tree/ada-expert-placement) | v0.9.0-ada.2 | in daily use |
 
-## What Basalt-Ada Adds Over Upstream
+## What Basalt-Ada adds over Basalt
 
 - **Native `sm_89` CUDA kernels:** `hc_fused` `cp.async` fast paths, NVFP4/MXFP8/MMQ prefill, wide `Q8_0`/`Q6_K`/`Q5_K`/`Q4_K` decode, `Q6_K` AVX2 CPU offload, and `Q4_1`/`Q4_0` PLE table decode.
 - **Hybrid `k8v4` paged KV streaming:** `--kv k8v4 --kv-resident` to fit long context on 8 GB to 16 GB cards.
