@@ -435,6 +435,7 @@ bool load_request(const basalt::program::CommonOptions& o, const basalt::core::M
     }
     lreq.expert_cache = o.expert_cache;
     lreq.resident_budget = o.resident_budget;
+    lreq.keep_expert_homes = o.keep_expert_homes;
     lreq.pool_workers = o.pool_workers;
     lreq.pool_affinity = o.pool_affinity;
     lreq.pool_affinity_given = o.pool_affinity_given;

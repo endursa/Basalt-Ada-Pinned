@@ -927,6 +927,30 @@ int main() {
     CHECK(slot_state_room(200, 64, true) == 12800);
     CHECK(slot_state_room(200, 0, true) == 200);
 
+    // the home-versus-copies choice on one card with roomy RAM (a Mistral 5 pack's shape: 512 experts, 90 MiB one in
+    // every layer, 52 GiB of room): the reserve beside the homes moves it, --expert-homes keep pins it to homes
+    {
+        const uint64_t one_each_ram = 90ull << 20, room = 52ull << 30;
+        const uint64_t places = room / one_each_ram;
+        const int cap = homes_ram_cap(false, false, places);
+        CHECK(cap == (int) places - 1);
+        // 176 homes: copies-only needs 688 places, more than RAM has, so the card keeps them
+        Homes h = plan_homes(512, 176, 0, 512, cap);
+        CHECK(h.main == 176 && h.ram == 336 && h.file == 0);
+        // 70 homes (a prompt's room kept free beside them): 582 places fit, so the card holds copies of a RAM that has all
+        h = plan_homes(512, 70, 0, 512, cap);
+        CHECK(h.main == 0 && h.ram == 512 && h.file == 0);
+        // keep: the 70 homes stay and RAM holds the other 442
+        h = plan_homes(512, 70, 0, 512, homes_ram_cap(true, false, places));
+        CHECK(h.main == 70 && h.ram == 442 && h.file == 0);
+        // keep wins over a given RAM size, a given size reads -1, no places read 0, the cap holds
+        CHECK(homes_ram_cap(true, true, 600) == 0);
+        CHECK(homes_ram_cap(false, true, 600) == -1);
+        CHECK(homes_ram_cap(false, false, 0) == 0);
+        CHECK(homes_ram_cap(false, false, 1) == 0);
+        CHECK(homes_ram_cap(false, false, uint64_t(1) << 40) == 1 << 20);
+    }
+
     if (g_fail) return 1;
     std::printf("tier_policy_test: ok\n");
     return 0;

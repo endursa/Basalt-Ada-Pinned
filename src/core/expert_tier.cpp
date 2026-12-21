@@ -313,9 +313,7 @@ bool ExpertTier::open(const Reserve& reserve, float* h_rows, core::LoadPlan& rea
             : slice_room / one_each_ram;
     // (a model that keeps its homes, or a unified-memory GPU where copies-only would duplicate every expert in the same
     // DRAM, reads ram_cap as 0 so plan_homes keeps the main card's homes)
-    const int ram_cap = (unified || s_.keep_homes) ? 0
-                        : ram_given ? -1
-                        : (int) std::min<uint64_t>(cap_places > 0 ? cap_places - 1 : 0, 1u << 20);
+    const int ram_cap = core::policy::homes_ram_cap(unified || s_.keep_homes, ram_given, cap_places);
     homes_ = core::policy::plan_homes(n_expert_, main_homes, peer_slots, ram_slots, ram_cap);
     if (homes_.file > 0) {   // experts stay in the file: the ring of its reads takes RAM before the tier is sized
         if (s_.host.set_ring && !s_.host.set_ring(s_.ring_pieces, err)) return false;
@@ -368,6 +366,20 @@ bool ExpertTier::open(const Reserve& reserve, float* h_rows, core::LoadPlan& rea
     if (homes_.file > 0 && any_per_expert && !peers_.empty() && peer_slots > uniform_peer_slots) {
         peer_slots = uniform_peer_slots;
         homes_ = core::policy::plan_homes(n_expert_, main_homes, peer_slots, ram_slots, ram_cap);
+    }
+    {
+        // the home-versus-copies choice and what moved it, so a log tells a slower copies-only start from a homes start
+        const int left = n_expert_ - std::min(peer_slots, n_expert_);
+        const int homed = std::min(main_homes, left);
+        const char* cause = unified ? "unified memory keeps them"
+                          : s_.keep_homes ? "kept by the model or --expert-homes keep"
+                          : ram_given ? "the RAM tier's size was given"
+                          : homes_.main > 0 ? "RAM too small for copies-only"
+                                            : "RAM roomy enough for copies-only";
+        basalt::log::info(s_.area.c_str(), "expert placement: %s, %d of %d a layer could be homed on the main card (%s; RAM "
+                          "places a layer %d, copies-only needs %d)",
+                          homes_.main > 0 ? "homes on the main card" : "copies only (every expert in RAM)", homed, n_expert_,
+                          cause, ram_cap, left + homed);
     }
     const bool use_compact_est = any_per_expert && homes_.ram > 0 && homes_.file == 0;
     const uint64_t est_ram_bytes =

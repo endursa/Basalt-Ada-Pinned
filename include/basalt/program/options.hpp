@@ -105,6 +105,7 @@ struct CommonOptions {
     /// model sizes its batch windows and slot buffers from it (model::batch_window_rows).
     int max_running = model::flag_default::max_running;
     bool resident_budget_given = false;  // --resident-budget-gib on the command line
+    bool keep_expert_homes = false;      // --expert-homes keep: the main card keeps its homes (no copies-only)
     bool pool_affinity_given = false;    // --pool-affinity on the command line
     bool pool_workers_given = false;     // --pool-workers on the command line
     /// Stop when the model emits an end-of-turn token (the pack's own, or --eos-ids).
