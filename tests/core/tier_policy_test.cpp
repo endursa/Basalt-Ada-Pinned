@@ -1,5 +1,6 @@
 // tests/core/tier_policy_test.cpp - the tier admission and placement rules on synthetic id streams.
 #include "basalt/core/tier_policy.hpp"
+#include "basalt/core/ram_load.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -927,6 +928,16 @@ int main() {
         std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return st[(size_t) a] > st[(size_t) b]; });
         for (size_t i = 0; i < order.size(); ++i) CHECK(order[i] == (int) i);   // newest first is rank order
         CHECK(seed_stamp(3, 5) >= 1);   // never 0, which bulk_place reads as no stamp
+    }
+
+    // the host VMM pin cap: the WDDM budget less 3 GiB on one card, RAM/12 (2..16 GiB) shared; --pin-cap-gib replaces it
+    {
+        const uint64_t G = 1ull << 30, ram = 64 * G, half = 32 * G;
+        CHECK(basalt::core::host_vmm_cap_for(half, false, ram, 0) == half - 3 * G);
+        CHECK(basalt::core::host_vmm_cap_for(half, true, ram, 0) == half - ram / 12);
+        CHECK(basalt::core::host_vmm_cap_for(2 * G, false, ram, 0) == 0);
+        CHECK(basalt::core::host_vmm_cap_for(half, false, ram, 38 * G) == 38 * G);
+        CHECK(basalt::core::host_vmm_cap_for(0, true, ram, 34 * G) == 34 * G);
     }
 
     if (g_fail) return 1;

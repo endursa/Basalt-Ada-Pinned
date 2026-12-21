@@ -3,6 +3,7 @@
 #include "tokens.hpp"
 
 #include "basalt/core/diag.hpp"
+#include "basalt/core/ram_load.hpp"
 #include "basalt/core/kv_floor.hpp"
 #include "basalt/core/start_refusal.hpp"
 #include "basalt/log.hpp"
@@ -269,6 +270,17 @@ std::optional<int> store_flag(const model::FlagRow& row, const model::FlagValue&
         break;
     }
     case Flag::expert_profile: o.expert_profile = text; break;
+    case Flag::pin_cap_gib: {
+        const char* raw = args.next(row.name);
+        char* end = nullptr;
+        const double gib = std::strtod(raw, &end);
+        if (end == raw || *end != '\0' || !std::isfinite(gib) || !(gib > 0.0) || gib > 4096.0) {
+            basalt::log::error("basalt", "--pin-cap-gib needs a number of GiB > 0");
+            return 2;
+        }
+        o.pin_cap = (uint64_t) (gib * 1073741824.0);
+        break;
+    }
     case Flag::resident_budget_gib: {
         const char* raw = args.next(row.name);
         char* end = nullptr;
@@ -349,6 +361,10 @@ std::optional<int> parse_options(int argc, char** argv, CommonOptions& o, const 
         return 2;
     }
     basalt::platform::set_ram_reserve((uint64_t) o.ram_reserve_mib << 20);
+    basalt::core::set_host_pin_cap(o.pin_cap);
+    if (o.pin_cap)
+        basalt::log::info("basalt", "--pin-cap-gib %.1f: the RAM the experts page-lock, in place of the WDDM budget's cap",
+                          (double) o.pin_cap / 1073741824.0);
     if (o.serve && o.ram_reserve_mib == 0 && !o.gpu_plan)
         basalt::log::warn("basalt", "RAM guard off (--ram-reserve-mib 0): low RAM can stop the engine or the machine");
     // a served start runs --max-running slots; 1 given is the same as unset (flag_rules.hpp): a pooled start runs one slot
