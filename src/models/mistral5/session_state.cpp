@@ -40,6 +40,14 @@ bool Session::ensure(int64_t positions, bool& refused, std::string& err) {
     // the card short of room: the tier's grown slots close, then it lends part of its copies, then all of them; what the
     // cells leave it takes back (a prompt's lend stays until the prompt ends)
     core::ExpertTier* const tier = m_.tier();
+    if (!m_.first_growth_logged()) {
+        size_t fr = 0, tot = 0;
+        if (core::gpu_mem_info(&fr, &tot) != cudaSuccess) (void) cudaGetLastError();
+        basalt::log::info("basalt mistral5", "first KV growth: %.0f MiB free, %.0f MiB kept free (floor and prompt), growth %.0f MiB, KV hold %.0f MiB",
+                          (double) fr / 1048576.0, (double) (tier->free_floor() + m_.prompt_room()) / 1048576.0,
+                          (double) pk_.growth(positions) / 1048576.0, (double) m_.kv_hold_bytes() / 1048576.0);
+    }
+    m_.release_kv_hold(pk_.growth(positions));   // a homes start's held pages make room for the growth first
     bool lent = false;
     for (int attempt = 0;; ++attempt) {
         bool short_pool = false;
