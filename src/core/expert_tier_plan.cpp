@@ -462,6 +462,16 @@ void ExpertTier::keep_hottest(const std::vector<int64_t>& keep) {
         basalt::log::error(s_.area.c_str(), "tier keep sync: %s", cudaGetErrorString(ce));
 }
 
+bool ExpertTier::shrink_beside_homes() {
+    if (homes_.main == 0 || ext_per_layer_ == 0) return false;
+    const uint64_t b = beside_bytes();
+    const int64_t had = ext_per_layer_;
+    shrink();
+    basalt::log::info(s_.area.c_str(), "VRAM expert tier lends %.2f GiB: the %lld copies a layer beside the homes",
+                      (double) b / 1073741824.0, (long long) had);
+    return true;
+}
+
 bool ExpertTier::lend(uint64_t bytes) {
     if (!partial_lend() || lent_per_layer_ > 0 || !cache_.valid()) return false;
     uint64_t free_b = 0, total_b = 0;

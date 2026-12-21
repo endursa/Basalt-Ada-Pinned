@@ -259,7 +259,8 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
         // lending takes the deepest slots first, so the staging grows only once the layers with the fewest copies give
         // some up: each round asks for what the experts off the card need by then
         const uint64_t short_b = need - avail;
-        const bool lent = round < 8 && tier->partial_lend() && tier->lend(need);
+        // homes on the card: the copies beside them go (the homes stay); a copies-only tier lends part of its arena
+        const bool lent = round < 8 && (tier->partial_lend() ? tier->lend(need) : tier->shrink_beside_homes());
         if (!lent && extra > 0) {   // the extra chunks' streams are only worth the room the card can give for them
             extra = 0;
             round = -1;
