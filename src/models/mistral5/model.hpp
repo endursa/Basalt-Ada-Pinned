@@ -194,6 +194,8 @@ private:
     int reserve_mib_ = 0;
     uint64_t prompt_reserve_bytes_ = 0;
     static constexpr uint64_t kKvHoldChunk = 32ull << 20;
+    static constexpr uint64_t kAttachMargin = 64ull << 20;   // beside the floor when the prompt reserve is cut after attach
+    bool keep_homes_ = false;                                // --expert-homes keep
     bool hold_kv(uint64_t bytes, std::string& err);
     mutable std::vector<void*> kv_hold_;
     mutable std::mutex kv_hold_mu_;

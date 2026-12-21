@@ -157,6 +157,10 @@ uint64_t PromptPath::reserve_bytes(const Geometry& g, int64_t context) {
     return buffer_bytes(g, context, kHomeChunk) + kMargin;
 }
 
+uint64_t PromptPath::least_reserve_bytes(const Geometry& g, int64_t context) {
+    return buffer_bytes(g, context, kMinChunk) + kMargin;
+}
+
 uint64_t PromptPath::work_bytes(int rows) const { return buffer_bytes(m_.geo(), m_.context(), rows); }
 
 cudaError_t PromptPath::alloc_all() {

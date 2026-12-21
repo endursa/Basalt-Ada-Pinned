@@ -419,7 +419,8 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     ctx_ = want;
     // --expert-homes keep: homes are never lent, so the KV pool's pages are held before they are placed (hold_kv), and
     // what the start takes on the card after it (kernel modules, cuBLAS, graphs) cannot leave the caches short
-    if (req.keep_expert_homes && !hold_kv(kv_pool_.pool.budget(), err)) return fail(err);
+    keep_homes_ = req.keep_expert_homes;
+    if (keep_homes_ && !hold_kv(kv_pool_.pool.budget(), err)) return fail(err);
     if (!open_tier(req, need, free_b, reads, err)) return fail(err);
     if (tier_->main_card_homes() == 0) release_kv_hold(UINT64_MAX);   // copies only: a growth borrows copies instead
     uint64_t on_card = 0;
@@ -511,7 +512,8 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, uint64_t need, uint
     core::ExpertTier::Reserve res;
     res.copies = need;
     // Prompt buffers for at least an 8K-row chunk and staging for a layer's two-ahead copies of off-card experts.
-    const uint64_t prompt_room = PromptPath::reserve_bytes(g, ctx_);
+    // keep: the homes leave the least chunk's buffers free, not kHomeChunk's: more homes, a long prompt in narrower chunks
+    const uint64_t prompt_room = keep_homes_ ? PromptPath::least_reserve_bytes(g, ctx_) : PromptPath::reserve_bytes(g, ctx_);
     // the held KV pages are off the card's free memory already: the homes leave the rest of `need` free
     const uint64_t held = kv_hold_bytes();
     res.homes = (need > held + kModuleRoom ? need - held : kModuleRoom) + prompt_room;
@@ -543,7 +545,8 @@ model::Result Mistral5Model::attach(const model::LoadRequest& req, std::vector<s
                 off += tier_->locate(l, e).dev == nullptr;
             max_off = std::max(max_off, off);
         }
-        prompt_reserve_bytes_ = PromptPath::reserve_bytes(pack_.geo, ctx_) + 2ull * (uint64_t) max_off * stage_slot_;
+        prompt_reserve_bytes_ = (keep_homes_ ? PromptPath::least_reserve_bytes(pack_.geo, ctx_) : PromptPath::reserve_bytes(pack_.geo, ctx_)) +
+                                2ull * (uint64_t) max_off * stage_slot_;
         basalt::log::info("basalt mistral5", "prompt reserve: %.0f MiB free above the VRAM reserve (%d expert%s a layer staged)",
                           (double) prompt_reserve_bytes_ / 1048576.0, max_off, max_off == 1 ? "" : "s");
     }
@@ -566,6 +569,17 @@ model::Result Mistral5Model::attach(const model::LoadRequest& req, std::vector<s
         if (model::Result r = x->prepare(); !r.ok()) return r;
     size_t fr = 0, tot = 0;
     if (core::gpu_mem_info(&fr, &tot) != cudaSuccess) (void) cudaGetLastError();
+    if (tier_->main_card_homes() > 0) {
+        // What the start took past its plan comes out of the prompt's room, never the caches': the reserve is cut to what
+        // is free above the floor (the path narrows its chunks or borrows the copies beside the homes for the rest).
+        const uint64_t floor = tier_->free_floor() + kAttachMargin;
+        const uint64_t room = fr > floor ? (uint64_t) fr - floor : 0;
+        if (prompt_reserve_bytes_ > room) {
+            basalt::log::warn("basalt mistral5", "prompt reserve cut from %.0f to %.0f MiB: the start took more of the card than it planned",
+                              (double) prompt_reserve_bytes_ / 1048576.0, (double) room / 1048576.0);
+            prompt_reserve_bytes_ = room;
+        }
+    }
     basalt::log::info("basalt mistral5", "VRAM after attach: %.0f MiB free, KV hold %.0f MiB, prompt reserve %.0f MiB, VRAM reserve %d MiB",
                       (double) fr / 1048576.0, (double) kv_hold_bytes() / 1048576.0, (double) prompt_reserve_bytes_ / 1048576.0,
                       reserve_mib_);

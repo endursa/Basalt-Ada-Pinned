@@ -62,6 +62,8 @@ public:
     static uint64_t buffer_bytes(const Geometry& g, int64_t context, int rows);
     /// The free device bytes held for at least kHomeChunk rows' buffers and margin (wider chunks use extra room).
     static uint64_t reserve_bytes(const Geometry& g, int64_t context);
+    /// ... for kMinChunk rows: what --expert-homes keep holds, the path narrowing its chunks to the room it finds (begin).
+    static uint64_t least_reserve_bytes(const Geometry& g, int64_t context);
 
     /// Before a read of `rows` more rows: the tier lends the room, the buffers (for up to kMaxChunk of them) and the
     /// staging open and the experts' tables are written. Nothing when already begun with buffers that wide.
