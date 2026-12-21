@@ -4,13 +4,7 @@
 
 <p align="center"><img src="docs/img/frontend.gif" alt="The Basalt-Ada web UI while a reply streams" width="720"></p>
 
-Fork issues and pull requests: [KurrynDev13/Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada). Upstream project: [basaltllm.com](https://basaltllm.com) and [Discord](https://discord.gg/HMakYWw9G6).
-
-<p align="center">
-  <a href="https://github.com/sponsors/KurrynDev13"><img src="assets/donate/github.svg" height="44" alt="Sponsor on GitHub"></a>
-  <a href="https://ko-fi.com/kurryndev13"><img src="assets/donate/kofi.svg" height="44" alt="Support on Ko-fi"></a>
-  <a href="https://paypal.me/RhymnoOrioque"><img src="assets/donate/paypal.svg" height="44" alt="Donate on PayPal"></a>
-</p>
+Upstream: [KurrynDev13/Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada), based on [Basalt](https://github.com/jesdga95/basalt).
 
 ## Basalt-Ada-Pinned: this fork
 
@@ -72,88 +66,27 @@ The pin cap does not change how much RAM is free: the experts sit in RAM either 
 
 ## Quick start
 
-Either unpack a prebuilt archive (Linux and Windows x64) from a
-[release](https://github.com/KurrynDev13/Basalt-Ada/releases) and make the server's Python environment in its folder with
-[uv](https://docs.astral.sh/uv/getting-started/installation/):
+Build on Windows from a "x64 Native Tools" prompt of Visual Studio 2022+ with the CUDA 13 toolkit (on Linux the same
+commands work with GCC 13+ and Ninja):
 
 ```sh
-cd basalt-ada-vX.Y.Z-linux-x64
-uv sync                                 # .venv with the packages uv.lock pins, and a Python 3.12+ if the machine has none
-```
-
-Or build from source, which also makes `.venv` (and fetches uv when it is not installed):
-
-```sh
-git clone https://github.com/KurrynDev13/Basalt-Ada && cd Basalt-Ada
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=89 -DBASALT_MODELS=all
-cmake --build build                     # bin/basalt, bin/basalt-bench, bin/basalt-vision
-```
-
-Optional, to build only some models (or add `-DPEER_AMPERE=ON` for `sm_86` peer expert tiers):
-
-```sh
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=89 -DBASALT_MODELS=qwen4exp
+git clone -b ada-expert-placement-v010 https://github.com/endursa/Basalt-Ada-Pinned && cd Basalt-Ada-Pinned
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=89 -DBASALT_MODELS=mistral5
 cmake --build build
+bin/basalt doctor                       # names each missing piece (driver, GPU, cuBLAS, Python packages) with its fix
 ```
 
-Then check the machine. `basalt doctor` names each missing piece (driver, GPU, cuBLAS, Python packages) in one line with
-its fix, and `basalt serve` runs the same checks before it starts. The Windows archive needs the CUDA 13 cuBLAS DLLs at
-run time: download a CUDA 13 `libcublas` zip from NVIDIA's redist folder
-(`https://developer.download.nvidia.com/compute/cuda/redist/libcublas/windows-x86_64/`, or `windows-arm64/` on Arm64)
-and copy `bin\x64\cublas64_13.dll` and `bin\x64\cublasLt64_13.dll` (`bin\arm64\` on Arm64) beside `basalt.exe` (or put
-that folder on `PATH`), or install the CUDA 13 toolkit; `doctor` names the cuBLAS DLL it could not load:
+`-DBASALT_MODELS=all` builds every model. Download the Mistral 5 Nano pack ([details](docs/models/mistral5.md)) and serve
+it with every expert pinned:
 
 ```sh
-bin/basalt doctor
+uv tool run --from huggingface-hub hf download jesdga/Mistral-5-Nano-Basalt Mistral-5-Nano-Preview-MXFP4.basalt --local-dir models
+bin/basalt serve --model models/Mistral-5-Nano-Preview-MXFP4.basalt --alias nano --max-context 65536 --pin-cap-gib 42
 ```
 
-On Windows, run `.\bin\basalt.exe doctor` from PowerShell.
-
-If you serve from a config file, run `bin/basalt doctor --config basalt_config.json` with the same file.
-This checks the configured host, port and model paths. A bare `doctor` checks the default port 8080.
-
-This example uses one Ada Lovelace card. From the Basalt-Ada folder, download the [Qwen4 NVFP4 pack](docs/models/qwen4-35b-a3b.md):
-
-```sh
-uv tool run --from huggingface-hub hf download jesdga/Qwen4-35B-A3B-Basalt Qwen4-35B-A3B-NVFP4.basalt --local-dir models
-```
-
-`uv tool run` runs the Hugging Face CLI in a separate Python environment. If CMake fetched `uv` during a source build,
-replace `uv` in the command with the executable path printed after `made by` in the configure output. Quote the path if it
-contains spaces. In PowerShell, use `& "<path-to-uv.exe>" tool run ...`.
-
-Put the settings in `basalt_config.json`:
-
-```json
-{
-  "version": 2,
-  "models": [{ "model": "models/Qwen4-35B-A3B-NVFP4.basalt", "alias": "qwen4", "gpu": 0, "kv": "int8", "max-context": 8192 }],
-  "server": { "port": 8080 }
-}
-```
-
-```sh
-bin/basalt serve --config basalt_config.json
-```
-
-On Windows, start it with `.\bin\basalt.exe serve --config basalt_config.json`. The console logs `loaded` when the weights are ready. A client can check the `loaded` field at `http://127.0.0.1:8080/health`.
-
-Send the first message with the OpenAI-compatible API:
-
-```sh
-curl -sS http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \
-  -d '{"model":"qwen4","messages":[{"role":"user","content":"Reply with the word ready."}],"max_tokens":32,"reasoning_effort":"none"}'
-```
-
-In PowerShell:
-
-```powershell
-$body = '{"model":"qwen4","messages":[{"role":"user","content":"Reply with the word ready."}],"max_tokens":32,"reasoning_effort":"none"}'
-(Invoke-RestMethod -Uri 'http://127.0.0.1:8080/v1/chat/completions' -Method Post -ContentType 'application/json' -Body $body).choices[0].message.content
-```
-
-See [configuration](docs/configuration/index.md) and [example configurations](docs/configuration/examples.md) for other context sizes and multi-GPU setups.
-The server's own API reference is at `/openapi.json`, rendered as Swagger UI at `/docs` and ReDoc at `/redoc` ([api](docs/api.md)).
+The console logs `loaded` when the weights are ready (`http://127.0.0.1:8080/health`). The server speaks the OpenAI API
+at `http://127.0.0.1:8080/v1` and the Anthropic API at `/v1/messages`; its reference is at `/docs`. See
+[configuration](docs/configuration/index.md) for config files, other models and multi-GPU setups.
 
 ## Models
 
