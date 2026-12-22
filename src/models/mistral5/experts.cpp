@@ -45,6 +45,7 @@ struct TierExperts::Impl {
     std::vector<int32_t> seen_res, seen_ram;
     std::vector<std::vector<int32_t>> seen_peer;
     bool seen_failed = false;
+    std::vector<size_t> moved;           // place_changed: the entries it rewrites
     std::unique_ptr<PeerDirect> pd;      // the second cards' pairs card to card (null: through the host)
     bool direct_on = false;              // the window being built runs card to card
     // the windows' choices: device [layer][pairs] and pinned host; the rows of the window whose log is pending
@@ -247,6 +248,41 @@ struct TierExperts::Impl {
         return true;
     }
 
+    // place() between two windows on one card: only the experts whose slot changed since the last rebuild, and only their
+    // span of the table crosses. An expert's entries come from its own residency and RAM slot alone (ExpertTier::locate,
+    // host_blob). False: nothing was written (peers, a failed tier or an expert without a place), and place() is to run.
+    bool place_changed(cudaStream_t stream, std::string& err, bool& ok) {
+        ok = true;
+        const std::vector<int32_t>&res = tier->residency_table(), &ram = tier->ram_table();
+        if (pd || !tier->peers().empty() || !seen_peer.empty() || tier->tier_failed() || seen_failed ||
+            res.size() != tab_n() || seen_res.size() != res.size() || seen_ram.size() != ram.size() || ram.size() != res.size())
+            return false;
+        moved.clear();
+        for (size_t i = 0; i < res.size(); ++i)
+            if (res[i] != seen_res[i] || ram[i] != seen_ram[i]) moved.push_back(i);
+        for (const size_t i : moved)
+            if (res[i] < 0 && !tier->host_blob((int) (i / n_expert), (int) (i % n_expert))) return false;
+        size_t lo = tab_n(), hi = 0;
+        for (const size_t i : moved) {
+            const int l = (int) (i / n_expert), e = (int) (i % n_expert);
+            const unsigned long long t = (unsigned long long) tier->locate(l, e).dev;
+            if (h_tab[i] != t) lo = std::min(lo, i), hi = std::max(hi, i + 1);
+            h_tab[i] = t;
+            on_card[i] = t != 0;
+            blob[i] = t ? nullptr : tier->host_blob(l, e);
+            seen_res[i] = res[i], seen_ram[i] = ram[i];
+        }
+        if (lo >= hi) return true;
+        if (const cudaError_t ce = cudaMemcpyAsync(d_tab + lo, h_tab + lo, (hi - lo) * sizeof(unsigned long long),
+                                                    cudaMemcpyHostToDevice, stream);
+            ce != cudaSuccess) {
+            tables = false;   // the next rebuild writes them all
+            err = std::string("mistral5: expert tables: ") + cudaGetErrorString(ce);
+            ok = false;
+        }
+        return true;
+    }
+
     // The copies the window before carried land and the tables take them.
     bool ready(cudaStream_t stream, std::string& err, bool window = false) {
         if (tier->reads_open() && !tier->await_reads(err)) {
@@ -254,7 +290,10 @@ struct TierExperts::Impl {
             return false;
         }
         tier->settle();
-        if (window && tables && unchanged()) return true;   // the tables are what the last rebuild left
+        if (window && tables) {
+            if (unchanged()) return true;   // the tables are what the last rebuild left
+            if (bool ok = false; place_changed(stream, err, ok)) return ok;
+        }
         return place(stream, err);
     }
 
