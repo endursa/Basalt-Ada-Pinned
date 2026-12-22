@@ -163,6 +163,42 @@ void test_residual() {
     std::printf("bench stream_step write + 2 reads + q8_1, 1 row: %.1f us\n",
                 time_us([&] { stream_step(d_st, d_up, d_up2, d_wl, d_rl, mf, rd, 2, eps, 1, W, nullptr); }));
 
+    {   // with its scratch (a card without clusters: several blocks a row) the step is bitwise the call without, launch after
+        // launch on the same scratch, for one row to the most it takes, both reads, one read and none
+        const int RB = kStepSyncRows, WB = 3072;
+        auto sb = rnd((size_t) RB * kStreams * WB, -2, 2, 51), ub = rnd((size_t) RB * WB, -1, 1, 52), u2 = rnd((size_t) RB * WB, -1, 1, 53);
+        float *sa = dev(sb), *sc = dev(sb), *dub = dev(ub), *du2 = dev(u2);
+        float *o[4];
+        for (float*& p : o) p = zeros<float>((size_t) RB * WB);
+        const size_t qn = (size_t) RB * WB / 32 * 36;
+        uint8_t *qa = zeros<uint8_t>(qn), *qc = zeros<uint8_t>(qn), *sync = zeros<uint8_t>(kStepSyncBytes);
+        bool same = true;
+        for (int it = 0; it < 200; ++it) {
+            const int rows = it % 4 == 0 ? RB : 1 + it % 7, reads = it % 5 == 0 ? 1 : it % 11 == 0 ? 0 : 2;
+            StreamRead ra[2], rc[2];
+            ra[0].logit = d_lg, ra[0].norm = d_w, ra[0].out = o[0];
+            ra[1].logit = d_lg2, ra[1].norm = d_w2, ra[1].out = o[1], ra[1].out_q = qa;
+            rc[0] = ra[0], rc[0].out = o[2];
+            rc[1] = ra[1], rc[1].out = o[3], rc[1].out_q = qc;
+            stream_step(sa, dub, it % 3 ? du2 : nullptr, d_wl, d_rl, mf, ra, reads, eps, rows, WB, nullptr);
+            stream_step(sc, dub, it % 3 ? du2 : nullptr, d_wl, d_rl, mf, rc, reads, eps, rows, WB, nullptr, sync);
+            if (it % 20 < 2 || it == 199)
+                same = same && host(sa, sb.size()) == host(sc, sb.size()) && host(o[0], (size_t) RB * WB) == host(o[2], (size_t) RB * WB) &&
+                       host(o[1], (size_t) RB * WB) == host(o[3], (size_t) RB * WB) && host(qa, qn) == host(qc, qn);
+        }
+        expect(same, "stream_step: a row over several blocks is bitwise the row in one");
+        StreamRead rb[2];
+        rb[0].logit = d_lg, rb[0].norm = d_w, rb[0].out = o[0];
+        rb[1].logit = d_lg2, rb[1].norm = d_w2, rb[1].out = o[1], rb[1].out_q = qa;
+        for (const int rows : {1, 4})
+            for (void* y : {(void*) nullptr, (void*) sync})
+                std::printf("bench stream_step %d row(s), %s: %.2f us\n", rows, y ? "with scratch" : "without",
+                            time_us([&] { stream_step(sa, dub, du2, d_wl, d_rl, mf, rb, 2, eps, rows, WB, nullptr, y); }, 2000));
+        for (void* p : {(void*) sa, (void*) sc, (void*) dub, (void*) du2, (void*) o[0], (void*) o[1], (void*) o[2], (void*) o[3],
+                        (void*) qa, (void*) qc, (void*) sync})
+            cudaFree(p);
+    }
+
     {   // a prompt chunk's rows (a block a row) are bitwise the rows one launch each (a cluster a row)
         const int RB = 512, WB = 4096;
         auto sb = rnd((size_t) RB * kStreams * WB, -2, 2, 41), ub = rnd((size_t) RB * WB, -1, 1, 42), u2 = rnd((size_t) RB * WB, -1, 1, 43);

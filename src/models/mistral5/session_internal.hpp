@@ -59,6 +59,7 @@ struct Work {
     void* attn_scr = nullptr;
     void* top_scr = nullptr;
     int32_t* io = nullptr;                                      // tokens [R], positions [R]
+    void* step_sync = nullptr;                                  // stream_step's, zeroed at the layout's allocation
 };
 
 /// Grouped gateless products for a decode window or one slice of staged prompt rows.

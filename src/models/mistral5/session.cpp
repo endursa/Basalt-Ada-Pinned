@@ -80,6 +80,7 @@ void lay_work(Work& w, const Geometry& g, int R, int64_t context, A&& a, bool ba
     w.attn_scr = a(attn_scratch_bytes(batch ? R : std::min(w.pass, kRows), g.n_head, g.top_k, context));   // windows only: a chunk's rows take sdsa_attend_rows
     w.top_scr = a(std::max<size_t>(idx_topk_scratch_bytes(batch ? R : w.pass, g.top_k, context), 256));
     w.io = (int32_t*) a((size_t) 2 * R * 4);
+    w.step_sync = chunk ? nullptr : a(kStepSyncBytes);   // batch_init zeroes it
 }
 
 // A session's per-position cells, side by side in one range of its KV pool (core::PooledKv::add_cells): each sparse
@@ -256,6 +257,11 @@ bool batch_init(BatchScratch& b, const Geometry& g, int rows, int64_t context, i
         err = "out of device memory for the sessions' shared scratch";
         return false;
     }
+    for (const Work* w : {&b.solo, &b.draft.w, &b.w})
+        if (w->step_sync && cudaMemset(w->step_sync, 0, kStepSyncBytes) != cudaSuccess) {
+            err = "cannot clear the stream step's scratch";
+            return false;
+        }
     if (rows <= 0) return true;
     for (cudaEvent_t& e : b.stage_ev)
         if (cudaEventCreateWithFlags(&e, cudaEventDisableTiming) != cudaSuccess) {

@@ -43,9 +43,14 @@ struct StreamRead {
 };
 /// A sublayer's write, then up to two reads: with `write`, streams[r][s] = streams[r][s] (1 - max_forget
 /// sigmoid(-retain[s])) + 2 sigmoid(write[s]) (update[r] + update2[r]) (update2 may be null); then reads[0..n_reads)
-/// of the streams as written. Rows of up to 4,096 values, a multiple of 32.
+/// of the streams as written. Rows of up to 4,096 values, a multiple of 32. `sync`: kStepSyncBytes of device memory, zeroed
+/// once and then only this call's, never two at a time; with it a card below compute capability 9.0 spreads each of up to
+/// kStepSyncRows rows over several blocks, the same bits. Null, or on a newer card: not used.
+inline constexpr int kStepSyncRows = 16;
+inline constexpr size_t kStepSyncBytes = (size_t) kStepSyncRows * 128;
 void stream_step(float* streams, const float* update, const float* update2, const float* write, const float* retain,
-                 float max_forget, const StreamRead* reads, int n_reads, float eps, int rows, int width, void* stream);
+                 float max_forget, const StreamRead* reads, int n_reads, float eps, int rows, int width, void* stream,
+                 void* sync = nullptr);
 
 // ---- glue -------------------------------------------------------------------------------------------------------------
 
