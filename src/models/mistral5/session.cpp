@@ -124,6 +124,7 @@ void lay_work(Work& w, const Geometry& g, int R, int64_t context, A&& a, bool ba
     w.attn_scr = a(attn_scratch_bytes(batch ? R : std::min(w.pass, kRows), g.n_head, g.top_k, context));   // windows only: a chunk's rows take sdsa_attend_rows
     w.top_scr = a(std::max<size_t>(idx_topk_scratch_bytes(batch ? R : w.pass, g.top_k, context), 256));
     w.io = (int32_t*) a((size_t) 2 * R * 4);
+    w.step_sync = chunk ? nullptr : a(kStepSyncBytes);   // batch_init zeroes it
 }
 
 // A session's per-position cells, side by side in one range of its KV pool (core::PooledKv::add_cells): each sparse
@@ -217,6 +218,7 @@ uint64_t prompt_work_bytes(const Geometry& g, int R, int64_t context, bool share
 bool work_layout(Work& w, const Geometry& g, int R, int64_t context, PromptBuffers& bufs) {
     bool ok = true;
     lay_work(w, g, R, context, [&](size_t b) { return bufs.take(b, ok); }, false, true);
+    w.step_sync = nullptr;   // only batch_init zeroes it: a prompt chunk of few rows steps without
     // PromptPath::alloc_all distinguishes a recoverable allocation failure from other CUDA errors.
     return ok;
 }
@@ -332,6 +334,11 @@ bool batch_init(BatchScratch& b, const Geometry& g, int rows, int verify_rows, i
         err = "out of device memory for the sessions' shared scratch";
         return false;
     }
+    for (const Work* w : {&b.solo, &b.draft.w, &b.w})
+        if (w->step_sync && cudaMemset(w->step_sync, 0, kStepSyncBytes) != cudaSuccess) {
+            err = "cannot clear the stream step's scratch";
+            return false;
+        }
     if (rows <= 0) return true;
     for (cudaEvent_t& e : b.stage_ev)
         if (cudaEventCreateWithFlags(&e, cudaEventDisableTiming) != cudaSuccess) {

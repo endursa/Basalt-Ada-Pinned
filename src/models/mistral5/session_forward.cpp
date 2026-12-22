@@ -420,7 +420,7 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
     } pend;
     const auto step = [&](StreamRead a, StreamRead b, int n) {
         const StreamRead rd[2] = {a, b};
-        stream_step(w.streams, pend.u, pend.u2, pend.write, pend.retain, g_.max_forget, rd, n, eps, rows, E, stream_);
+        stream_step(w.streams, pend.u, pend.u2, pend.write, pend.retain, g_.max_forget, rd, n, eps, rows, E, stream_, w.step_sync);
         pend = {};
     };
     // Both dense and shared MLPs consume the read in its product's activation format.
