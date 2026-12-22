@@ -294,17 +294,19 @@ void Session::decode_send(Work& w, const MoeWeights& mw, int rows, bool ring) {
 }
 
 void grouped_experts(Work& w, const Geometry& g, const ExpertLayer& layer, const unsigned long long* table,
-                     const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st) {
+                     const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st, bool colmajor_down) {
     const int pairs = rows * g.n_used;
     bk::native_quantize_q8_1(lat, w.exq, g.n_latent, rows, st);
     bk::moe_plan(ids, rows, g.n_used, g.n_expert, table, w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, st);
-    bk::native_expert_grouped(layer.layout, w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, std::min(pairs, g.n_expert),
+    bk::NativeExpertLayout L = layer.layout;
+    L.colmajor_down = colmajor_down;
+    bk::native_expert_grouped(L, w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, std::min(pairs, g.n_expert),
                               pairs, w.exq, w.ex_scr, out, st);
 }
 
 void Session::decode_own(Work& w, const MoeWeights& mw, int rows) {
     grouped_experts(w, g_, m_.pack().experts[(size_t) mw.layer], m_.experts()->tab(mw.layer),
-                    w.lat, w.ids, rows, w.ex_rows, stream_);
+                    w.lat, w.ids, rows, w.ex_rows, stream_, m_.tier() && m_.tier()->sparse_down());
 }
 
 // A window's squared ReLU in place, its q8_1 codes in w.xq for the product after it.
