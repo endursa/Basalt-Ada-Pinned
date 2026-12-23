@@ -37,6 +37,8 @@ public:
     bool off_card() const;
     /// Layer l's device table: n_expert blob addresses on the card, 0 off it.
     const unsigned long long* tab(int l) const;
+    /// The table of the layer's last ring: tab(l), with the RAM experts the card reads itself over PCIe at their RAM address.
+    const unsigned long long* visit_tab(int l) const;
 
     /// Before a window: the copies the one before carried land and the tables are written again (on `stream`) when the
     /// placement moved. The doorbell's thread spins from here.
