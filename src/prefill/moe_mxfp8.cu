@@ -893,28 +893,28 @@ void run(const Product& p, void* stream) {
 
 size_t act_bytes(int64_t rows, int64_t cols) { return scale_off(rows, cols) + (size_t) rows * (size_t) (cols >> 5); }
 void plan_blocks(const int32_t*, int, int32_t*, void*) {
-    basalt::log::error("basalt", "prefill mxfp8 requires sm_120+ block-scaled MMA");
+    basalt::log::error("basalt", "prefill mxfp8 requires sm_89 or newer");
     std::exit(1);
 }
 void quantize_tokens(const float*, int64_t, int64_t, int64_t, void*, void*) {
-    basalt::log::error("basalt", "prefill mxfp8 requires sm_120+ block-scaled MMA");
+    basalt::log::error("basalt", "prefill mxfp8 requires sm_89 or newer");
     std::exit(1);
 }
 void quantize_f16(const uint16_t*, int64_t, int64_t, int64_t, void*, void*) {
-    basalt::log::error("basalt", "prefill mxfp8 requires sm_120+ block-scaled MMA");
+    basalt::log::error("basalt", "prefill mxfp8 requires sm_89 or newer");
     std::exit(1);
 }
 void quantize_range(const float*, int64_t, int64_t, void*, int64_t, const int32_t*, const int32_t*, int64_t, void*) {
-    basalt::log::error("basalt", "prefill mxfp8 requires sm_120+ block-scaled MMA");
+    basalt::log::error("basalt", "prefill mxfp8 requires sm_89 or newer");
     std::exit(1);
 }
 void write_table(const BlobTable&, unsigned long long*, void*) {
-    basalt::log::error("basalt", "prefill mxfp8 requires sm_120+ block-scaled MMA");
+    basalt::log::error("basalt", "prefill mxfp8 requires sm_89 or newer");
     std::exit(1);
 }
 void run(const Product& p, void* stream) {
     (void) p; (void) stream;
-    basalt::log::error("basalt", "prefill mxfp8 requires sm_120+ block-scaled MMA");
+    basalt::log::error("basalt", "prefill mxfp8 requires sm_89 or newer");
     std::exit(1);
 }
 #endif  // BASALT_CUDA_CC >= 89
