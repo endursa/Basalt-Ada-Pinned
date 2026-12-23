@@ -26,9 +26,24 @@ Measured on Windows 11, RTX 4090 (24 GB), 64 GB RAM, Mistral 5 Nano 95B-A7B MXFP
 
 The pin cap does not change how much RAM is free: the experts sit in RAM either way, the cap only decides whether they are pinned. Pick `N` below the "Shared GPU memory" that Task Manager shows for the card (47.9 GB here; 42 GiB pinned showed 43.5 GB used). Past what the driver can back, the start ends right after pinning instead of running slow.
 
+### Faster decode with experts in RAM (v0.10 branch)
+
+About 80 % of the inputs to an expert's down projection are zero. The down weights are now laid out by column, so the CPU and the GPU skip the zero columns while decoding. This ports upstream Basalt work to `sm_89` and AVX2: [#3827](https://github.com/jesdga95/basalt/pull/3827) by 7catdev, [#3949](https://github.com/jesdga95/basalt/pull/3949) by Giveen and [#4104](https://github.com/jesdga95/basalt/pull/4104) by Andreas. It is on by default for Mistral 5 Nano MXFP4 packs.
+
+Same machine as above (Ryzen 7 5800X3D, DDR4-3600), 256K context, `--spec 4 --pin-cap-gib 42`, 4 alternating runs per build with 3 repeats each:
+
+| Build | Decode, code (tok/s) | Decode, prose (tok/s) | 242k-token prompt (tok/s) |
+|---|---|---|---|
+| before | 147.6 | 128.0 | 6,252 |
+| **sparse down projection** | **177.4 (+20 %)** | **151.5 (+18 %)** | 6,296 |
+
+A private set of 8 coding tasks and 4 calculation questions, 8 runs per build at 64K context, showed no quality loss: 7.75 against 7.88 tasks and 4.00 against 3.75 questions solved on average.
+
 ### Also in this fork
 
 - **`--expert-homes auto|keep`:** `keep` makes the main card hold fixed expert homes instead of copies only. The KV pool's pages are held before homes are placed, the homes are sized for the smallest prompt chunk, and a long prompt can borrow the copies beside the homes. `auto` (the default) is unchanged upstream behaviour.
+- **`BASALT_MISTRAL5_BUS=N` (v0.10 branch, experimental, off by default):** the card reads one of every `N` missing experts itself over PCIe while the CPU computes the rest, an idea from NInfer. `N=4` made no measurable difference here (+0.5 %) and `N=2` was 3 % slower; a machine with slower RAM or a weaker CPU may differ.
+- **CPU pool log (v0.10 branch):** a regular log line with the experts per layer visit, the pool's read rate and its share of the decode time.
 - **Start-up logs** for the expert placement, pinned against pageable RAM, the tier plan and VRAM along the start.
 - **No `--vram-reserve-mib` workaround needed** for Mistral 5 Nano in copies-only mode: the KV cache and long prompts take their room by lending copies.
 - **Windows commit limit (v0.10):** v0.10 counts the commit charge as available RAM, and Windows also charges VRAM to it, so a 95B model on 64 GB RAM needs about 80 GB of commit. With a small system-managed page file the load stops before Windows grows the file. `--commit-check grow` (the default in this fork, on the v0.10 branch) counts what the page files can still grow by, up to their maximum and the disk's free space; `strict` is the v0.10 reading, `off` reads physical RAM only. A fixed page file (e.g. 32 - 64 GB) also avoids the stop.
@@ -37,8 +52,8 @@ The pin cap does not change how much RAM is free: the experts sit in RAM either 
 
 | Branch | Base | State |
 |---|---|---|
-| [`ada-expert-placement-v010`](https://github.com/endursa/Basalt-Ada-Pinned/tree/ada-expert-placement-v010) | v0.10.0-ada.2 | current; CPU tests 122/122 |
-| [`ada-expert-placement`](https://github.com/endursa/Basalt-Ada-Pinned/tree/ada-expert-placement) | v0.9.0-ada.2 | in daily use |
+| [`ada-expert-placement-v010`](https://github.com/endursa/Basalt-Ada-Pinned/tree/ada-expert-placement-v010) | v0.10.0-ada.2 | current, in daily use; CPU tests: 180 passed, 1 skipped |
+| [`ada-expert-placement`](https://github.com/endursa/Basalt-Ada-Pinned/tree/ada-expert-placement) | v0.9.0-ada.2 | previous; without the sparse down projection |
 
 ## What Basalt-Ada adds over Basalt
 
