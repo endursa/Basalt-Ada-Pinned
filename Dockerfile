@@ -6,9 +6,9 @@
 # Build from the repository root:
 #   docker build -t basalt .
 #
-# The host needs an NVIDIA Blackwell GPU (compute capability 12.0) and a driver
+# The host needs an NVIDIA Ada Lovelace GPU (compute capability 8.9) and a driver
 # of the R580 branch or newer. The GPU reaches the container through the NVIDIA
-# container runtime. Building needs no GPU: the engine is compiled for sm_120
+# container runtime. Building needs no GPU: the engine is compiled for sm_89
 # with no device present, and nothing runs CUDA during the build.
 #
 # The tree inside the image is a release archive's, with the venv already

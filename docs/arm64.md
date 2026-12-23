@@ -1,8 +1,10 @@
 # Arm64 and the integrated Blackwell GPU
 
+This page describes an upstream Basalt target. This fork is for Ada Lovelace (sm_89) on x64 ([platforms](platforms.md)).
+
 Basalt builds for Arm64 with an integrated Blackwell GPU of compute capability 12.1: on Linux, the GB10 of the DGX Spark and the
 machines built on it; on Windows on Arm, the N1X of the RTX Spark laptops. A build is for one CPU architecture and one compute
-capability. x86-64 with 12.0 is the default and is described in [platforms](platforms.md).
+capability. x86-64 is described in [platforms](platforms.md).
 
 ## Building
 

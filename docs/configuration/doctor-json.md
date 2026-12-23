@@ -41,7 +41,7 @@ exists. With a model file in the settings, its own folder is the one reported; `
 | id | What it looks at | `warn` |
 | --- | --- | --- |
 | `driver` | the NVIDIA driver is present and of a CUDA 13 release | never |
-| `gpu` | a Blackwell card of this build's compute capability is visible | never |
+| `gpu` | a card of this build's compute capability (8.9 for Ada) is visible | never |
 | `cublas` | the cuBLAS library loads | never |
 | `ram` | the RAM the process can get | less than 8 GiB available |
 | `python` | the interpreter and the packages `uv.lock` pins | never |
