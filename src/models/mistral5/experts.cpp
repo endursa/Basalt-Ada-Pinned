@@ -80,6 +80,11 @@ struct TierExperts::Impl {
     std::condition_variable nap_cv;
     mutable std::mutex err_mu;
     std::string error;
+    // the pool's share of decode, logged every kStatVisits layer visits: experts and bytes it read, its time, the wall
+    static constexpr uint64_t kStatVisits = 28 * 512;
+    uint64_t st_visits = 0, st_rows = 0, st_experts = 0, st_bytes = 0;
+    double st_pool_s = 0, st_run_s = 0;
+    std::chrono::steady_clock::time_point st_t0{};
 
     ~Impl() {
         if (server.joinable()) {
@@ -114,6 +119,25 @@ struct TierExperts::Impl {
     // On the doorbell's thread: the pool computes the layer's pairs off the card, each expert's rows in jobs of up to
     // cpu::MAXT, into the mapped rows of their pairs.
     void run(int layer, int rows, bool peer_only) {
+        const auto t_run = std::chrono::steady_clock::now();
+        if (st_visits == 0) st_t0 = t_run;
+        run_layer(layer, rows, peer_only);
+        const auto t_end = std::chrono::steady_clock::now();
+        st_run_s += std::chrono::duration<double>(t_end - t_run).count();
+        st_rows += (uint64_t) rows;
+        if (++st_visits < kStatVisits) return;
+        const double wall = std::chrono::duration<double>(t_end - st_t0).count();
+        basalt::log::info("basalt mistral5",
+                          "cpu experts over %llu layer visits (%llu rows): %.1f experts a visit, %.1f MiB a visit, pool %.1f GB/s "
+                          "while it reads, pool %.0f us and visit %.0f us a visit, visits %.0f%% of the wall",
+                          (unsigned long long) st_visits, (unsigned long long) st_rows, (double) st_experts / st_visits,
+                          (double) st_bytes / st_visits / 1048576.0, st_pool_s > 0 ? st_bytes / st_pool_s / 1e9 : 0.0,
+                          1e6 * st_pool_s / st_visits, 1e6 * st_run_s / st_visits, wall > 0 ? 100.0 * st_run_s / wall : 0.0);
+        st_visits = st_rows = st_experts = st_bytes = 0;
+        st_pool_s = st_run_s = 0;
+    }
+
+    void run_layer(int layer, int rows, bool peer_only) {
         const int n = rows * k;
         const size_t base = (size_t) layer * n_expert;
         // the second card's pairs first: it computes them from the same rows while the pool does the RAM ones
@@ -152,8 +176,12 @@ struct TierExperts::Impl {
         for (int r = 0; r < rows; ++r)
             if (quant[(size_t) r]) cpu::native_quant_act(f, x_m + (size_t) r * width, acts + (size_t) r * cpu::kNativeActBytes);
         if (nj > 0) {
+            const auto t_pool = std::chrono::steady_clock::now();
             tier->pool()->start_split_multi_native(f, jobs.data(), nj);
             tier->pool()->finish_split_multi_native();
+            st_pool_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - t_pool).count();
+            st_experts += (uint64_t) nj;
+            st_bytes += (uint64_t) nj * f.bytes;
         }
         std::string err;
         if (peer_on && !peer->finish(out_m, err)) fail("the second card: " + err);
