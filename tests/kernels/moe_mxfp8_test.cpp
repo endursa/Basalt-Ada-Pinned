@@ -274,12 +274,12 @@ int colmajor_section() {
                 ck(cudaMalloc(&ddst, pairs * 4), "malloc");
                 ck(cudaMemcpy(ddst, hdst.data(), pairs * 4, cudaMemcpyHostToDevice), "copy");
                 ck(cudaMalloc(&dblk, (n + 1) * 4), "malloc");
-                mx::plan_blocks_w4(db, n, dblk, nullptr);
+                mx::plan_blocks(db, n, dblk, nullptr);
                 mx::quantize_tokens(dx, tokens, C, C, da, nullptr);
                 mx::quantize_rows(dx, dids, pairs, C, C, dap, nullptr);
                 mx::Product p{};
                 p.stride = stride; p.w_off = w_off; p.w_rows = R; p.w_cols = C; p.n = n; p.bounds = db; p.blk_off = dblk;
-                p.blocks = mx::max_blocks_w4(pairs, n); p.dst_ids = ddst; p.dst = dout; p.ld_dst = R; p.w_mxfp4 = true;
+                p.blocks = mx::max_blocks(pairs, n); p.dst_ids = ddst; p.dst = dout; p.ld_dst = R; p.w_mxfp4 = true;
                 auto out = [&](const mx::Product& q, bool cm) {
                     mx::Product r = q;
                     r.base = cm ? dcm : drm;
@@ -336,10 +336,10 @@ void colmajor_bench() {
     for (int j = 0; j <= n; ++j) hb[j] = j * per;
     int32_t *db, *dblk; cudaMalloc(&db, (n + 1) * 4); cudaMalloc(&dblk, (n + 1) * 4);
     cudaMemcpy(db, hb.data(), (n + 1) * 4, cudaMemcpyHostToDevice);
-    mx::plan_blocks_w4(db, n, dblk, nullptr);
+    mx::plan_blocks(db, n, dblk, nullptr);
     mx::Product p{};
     p.base = dw; p.stride = stride; p.w_rows = R; p.w_cols = C; p.n = n; p.act = da; p.act_rows = pairs; p.bounds = db;
-    p.blk_off = dblk; p.blocks = mx::max_blocks_w4(pairs, n); p.dst = dout; p.ld_dst = R; p.w_mxfp4 = true;
+    p.blk_off = dblk; p.blocks = mx::max_blocks(pairs, n); p.dst = dout; p.ld_dst = R; p.w_mxfp4 = true;
     cudaEvent_t a, b; cudaEventCreate(&a); cudaEventCreate(&b);
     std::vector<float> t[2];
     for (int round = 0; round < 9; ++round)
