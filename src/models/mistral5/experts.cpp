@@ -17,6 +17,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -49,6 +50,11 @@ struct TierExperts::Impl {
     std::vector<int8_t> peer_card;       // [layer * n_expert + e] that card's index in the tier's peers (-1: none)
     std::vector<const uint8_t*> blob;    // [layer * n_expert + e] the host blob of an expert off the card
     bool tables = false;
+    // the card's share of the RAM experts (BASALT_MISTRAL5_BUS=N: one of N distinct ones a layer visit, N >= 2; 0 off): the RAM
+    // experts' addresses the card can read, and each layer's table of the visit (tab with the share's addresses set)
+    int bus_every = 0;
+    unsigned long long* d_ram = nullptr;   // [layer][n_expert]
+    unsigned long long* d_own = nullptr;   // [layer][n_expert]
     // the tier's own tables as the last rebuild read them. The places an expert has change in them, except the card slots'
     // addresses, which change only where slots are lent or taken back, and the code that does that rebuilds (prompt_begin)
     std::vector<int32_t> seen_res, seen_ram;
@@ -112,6 +118,8 @@ struct TierExperts::Impl {
             if (e) cudaEventDestroy(e);
         if (seq) cudaFree(seq);
         if (d_tab) cudaFree(d_tab);
+        if (d_ram) cudaFree(d_ram);
+        if (d_own) cudaFree(d_own);
         if (log_done) cudaEventDestroy(log_done);
         if (d_log) cudaFree(d_log);
         for (void* p : {(void*) bell, (void*) x_m, (void*) ids_m, (void*) h_tab, (void*) h_log})
@@ -483,6 +491,29 @@ std::unique_ptr<TierExperts> TierExperts::make(const Mistral5Model& m, core::Exp
         if (err.empty()) err = "mistral5: cannot write the expert tables";
         return nullptr;
     }
+    if (const char* v = std::getenv("BASALT_MISTRAL5_BUS"); v && std::atoi(v) >= 2 && tier.peers().empty() && tier.main_card_homes() == 0 &&
+                                                          g.n_expert <= 512) {
+        std::vector<unsigned long long> at(tab_n, 0);
+        int layers = 0;
+        for (int l = 0; l < p.n_layers; ++l) {
+            bool all = true;
+            for (int e = 0; e < p.n_expert; ++e) {
+                if (tier.registered_expert(l, e)) at[(size_t) l * p.n_expert + e] = (unsigned long long) (uintptr_t) tier.host_blob(l, e);
+                else all = false;
+            }
+            layers += all;
+        }
+        if (cudaMalloc(&p.d_ram, tab_n * sizeof(unsigned long long)) != cudaSuccess ||
+            cudaMalloc(&p.d_own, tab_n * sizeof(unsigned long long)) != cudaSuccess ||
+            cudaMemcpy(p.d_ram, at.data(), tab_n * sizeof(unsigned long long), cudaMemcpyHostToDevice) != cudaSuccess) {
+            cudaGetLastError();
+            err = "mistral5: cannot set up the card's share of the RAM experts";
+            return nullptr;
+        }
+        p.bus_every = std::atoi(v);
+        basalt::log::info("basalt mistral5", "the card reads one of %d distinct RAM experts of a layer visit over PCIe (%d of %d layers)",
+                          p.bus_every, layers, p.n_layers);
+    }
     // the hand-off stays up even with every expert on the card: SLEEP gives the card's copies back
     p.off = true;
     if (p.off) {
@@ -510,6 +541,9 @@ int32_t* TierExperts::choices(int l, int rows) const {
     return p.d_log + (size_t) l * p.log_stride(l < p.learn_layers ? rows : p.rows_cap);
 }
 
+const unsigned long long* TierExperts::visit_tab(int l) const {
+    return impl_->bus_every > 0 ? impl_->d_own + (size_t) l * impl_->n_expert : tab(l);
+}
 
 bool TierExperts::begin_window(cudaStream_t stream, std::string& err, bool draft) {
     Impl& p = *impl_;
@@ -543,8 +577,10 @@ void TierExperts::peer_send(int l, int rows, const float* x, const int32_t* ids,
 
 void TierExperts::ring(int l, int rows, const float* x, cudaStream_t stream) {
     Impl& p = *impl_;
+    const size_t base = (size_t) l * p.n_expert;
+    const BusShare bus{p.d_ram + base, p.d_own + base, p.n_expert, p.bus_every};
     moe_ring(choices(l, rows), rows, p.k, tab(l), x, p.width, l, p.x_dev, p.ids_dev, p.bell_dev, p.seq, stream, false,
-             p.direct_on && l < p.pd->layers() ? p.pd->link(l).has : nullptr);
+             p.direct_on && l < p.pd->layers() ? p.pd->link(l).has : nullptr, p.bus_every > 0 ? &bus : nullptr);
 }
 
 bool TierExperts::peer() const { return impl_->tier->peer() != nullptr; }
@@ -563,7 +599,7 @@ void TierExperts::merge_peer(int l, int rows, const int32_t* ids, float* out, cu
 void TierExperts::merge(int l, int rows, float* out, cudaStream_t stream, const void* warm,
                         size_t warm_bytes) {
     Impl& p = *impl_;
-    moe_merge(choices(l, rows), rows, p.k, tab(l), p.out_dev, out, p.width, p.bell_dev, p.seq, stream, warm, warm_bytes,
+    moe_merge(choices(l, rows), rows, p.k, visit_tab(l), p.out_dev, out, p.width, p.bell_dev, p.seq, stream, warm, warm_bytes,
               p.direct_on && l < p.pd->layers() ? p.pd->link(l) : PeerLink{});
     if (l >= p.learn_layers) return;   // draft experts do not participate in promotions
     if ((l + 1) % p.layers_per_event && l + 1 < p.learn_layers) return;

@@ -188,9 +188,13 @@ __global__ void __launch_bounds__(kRingThreads) moe_ring_kernel(const int32_t* _
                                                                 const unsigned long long* __restrict__ tab,
                                                                 const float* __restrict__ x, int width, int layer, float* x_m,
                                                                 int32_t* ids_m, MoeBell* bell, uint32_t* seq, uint32_t mode,
-                                                                const uint8_t* __restrict__ has) {
+                                                                const uint8_t* __restrict__ has, BusShare bus) {
     namespace bk = basalt::kernels;
     __shared__ uint32_t off_rows[kBatchCap / 32], stopped;
+    __shared__ int16_t miss[kBusPairs];   // a pair's expert where it is the first pair of one off the card, else -1
+    __shared__ uint32_t taken[16];        // the experts (at most 512) the card reads itself
+    for (int e = threadIdx.x; e < bus.n_expert; e += kRingThreads) bus.out[e] = tab[e];
+    if (threadIdx.x < 16) taken[threadIdx.x] = 0;
     const int n = rows * k;
     if (threadIdx.x < kBatchCap / 32) off_rows[threadIdx.x] = 0;
     int any = 0;
@@ -213,9 +217,39 @@ __global__ void __launch_bounds__(kRingThreads) moe_ring_kernel(const int32_t* _
     if (threadIdx.x == 32) stopped = bk::doorbell_load_acquire(&bell->abort);
     __syncthreads();
     if (stopped) return;
+    if (bus.every > 0 && n <= kBusPairs) {
+        __shared__ int16_t off_e[kBusPairs];
+        if (threadIdx.x < n) {
+            const int e = ids[threadIdx.x];
+            off_e[threadIdx.x] = (int16_t) (e >= 0 && !tab[e] ? e : -1);
+        }
+        __syncthreads();
+        if (threadIdx.x < n) {
+            int e = off_e[threadIdx.x];
+            for (int j = 0; j < (int) threadIdx.x && e >= 0; ++j)
+                if (off_e[j] == e) e = -1;
+            miss[threadIdx.x] = (int16_t) e;
+        }
+        __syncthreads();
+        if (threadIdx.x == 0) {
+            int m = 0;
+            for (int i = 0; i < n; ++i) m += miss[i] >= 0;
+            for (int i = n - 1, left = m / bus.every; i >= 0 && left > 0; --i) {
+                const int e = miss[i];
+                if (e < 0) continue;
+                const unsigned long long at = bus.ram[e];
+                if (!at) continue;
+                bus.out[e] = at;
+                taken[e >> 5] |= 1u << (e & 31);
+                --left;
+            }
+        }
+        __syncthreads();
+    }
     for (int i = threadIdx.x; i < n; i += kRingThreads) {
         const int e = ids[i];
-        ids_m[i] = has && e >= 0 && has[e] ? -1 : e;   // the peer card's pairs are not the host's
+        const bool own = e >= 0 && (taken[e >> 5] >> (e & 31) & 1u);
+        ids_m[i] = own || (has && e >= 0 && has[e]) ? -1 : e;   // the peer card's pairs and the card's own are not the host's
     }
     for (int r = 0; r < rows; ++r) {
         if (!(off_rows[r / 32] >> (r % 32) & 1)) continue;
@@ -294,12 +328,16 @@ void moe_plan_q8(const int32_t* ids, int rows, const unsigned long long* tab, co
 }
 
 void moe_ring(const int32_t* ids, int rows, int k, const unsigned long long* tab, const float* x, int width, int layer,
-              float* x_m, int32_t* ids_m, MoeBell* bell, uint32_t* seq, void* stream, bool peer_only, const uint8_t* peer_has) {
+              float* x_m, int32_t* ids_m, MoeBell* bell, uint32_t* seq, void* stream, bool peer_only, const uint8_t* peer_has,
+              const BusShare* bus) {
     if (rows <= 0) return;
     if (rows > kBatchCap || rows * k > 16 * kBatchCap || layer < 0 || layer > 0xff)
         throw std::runtime_error("mistral5 moe_ring: rows, pairs or layer");
+    if (bus && (peer_only || peer_has || bus->n_expert > 512 || bus->every < 2))
+        throw std::runtime_error("mistral5 moe_ring: the card's share of the RAM experts");
     moe_ring_kernel<<<1, kRingThreads, 0, (cudaStream_t) stream>>>(ids, rows, k, tab, x, width, layer, x_m, ids_m, bell, seq,
-                                                                   peer_only ? 3u : 1u, peer_only ? nullptr : peer_has);
+                                                                   peer_only ? 3u : 1u, peer_only ? nullptr : peer_has,
+                                                                   bus ? *bus : BusShare{});
     check("moe_ring");
 }
 

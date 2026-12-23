@@ -416,6 +416,11 @@ public:
     /// A prompt may borrow the settled reader between windows. Drain it before returning to decode.
     FileReads* prompt_reader() { return reads_open() ? &reads_ : nullptr; }
     bool registered_layer(int layer) const { return cuda_pinned(layer); }
+    /// Whether every byte of the expert's RAM copy lies in the layer's registered part, so a kernel may read it.
+    bool registered_expert(int layer, int e) const {
+        return cuda_pinned(layer) && pinned(layer, e) &&
+               (uint64_t) (ram_ptr(layer, e) - ram_[(size_t) layer]) + blob_bytes_at(layer, e) <= ram_pins_[(size_t) layer].registered_bytes;
+    }
     bool reads_open() const { return reads_.is_open(); }
     bool peer_compact() const { return peer_compact_; }
     /// The first second card's share of a prompt chunk's experts; null without a second card.

@@ -313,7 +313,7 @@ void Session::moe_start(Work& w, const MoeWeights& mw, const float* x, int rows,
         prompt_->experts(mw.layer, w.lat, w.ids, rows, w.ex_rows, stream_);
     } else {
         const int32_t* ids = moe_route(w, mw, x, rows, ring);
-        decode_own(w, mw, rows, ids);
+        decode_own(w, mw, rows, ids, ring);
     }
 }
 
@@ -370,14 +370,15 @@ void grouped_experts(Work& w, const Geometry& g, const ExpertLayer& layer, const
                               pairs, w.exq, w.ex_scr, out, st);
 }
 
-void Session::decode_own(Work& w, const MoeWeights& mw, int rows, const int32_t* ids) {
+void Session::decode_own(Work& w, const MoeWeights& mw, int rows, const int32_t* ids, bool ring) {
     const int LT = g_.n_latent, k = g_.n_used;
     TierExperts& ex = *m_.experts();
+    const unsigned long long* tab = ring && ex.off_card() ? ex.visit_tab(mw.layer) : ex.tab(mw.layer);
     if (rows <= kSoloRows && k == 10 && g_.n_expert == 512 && LT == 768) {
-        moe_plan_q8(ids, rows, ex.tab(mw.layer), w.lat, w.exq, w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, stream_);
+        moe_plan_q8(ids, rows, tab, w.lat, w.exq, w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, stream_);
     } else {
         bk::native_quantize_q8_1(w.lat, w.exq, LT, rows, stream_);   // the card's own: after the doorbell, which the CPU waits on
-        bk::moe_plan(ids, rows, k, g_.n_expert, ex.tab(mw.layer), w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, stream_);
+        bk::moe_plan(ids, rows, k, g_.n_expert, tab, w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, stream_);
     }
     bk::NativeExpertLayout L = m_.pack().experts[(size_t) mw.layer].layout;
     L.colmajor_down = m_.tier() && m_.tier()->sparse_down();
@@ -479,7 +480,7 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
                 std::swap(stream_, side_);
                 {
                     const bk::PdlScope pdl(true, true);
-                    if (route_first) decode_own(w, b.moe, rows, ids);
+                    if (route_first) decode_own(w, b.moe, rows, ids, true);
                     else moe_start(w, b.moe, w.xr, rows, true);
                     if (overlap) finish();
                 }
