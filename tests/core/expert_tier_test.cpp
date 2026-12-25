@@ -4,6 +4,7 @@
 
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/loader.hpp"
+#include "basalt/core/ram_load.hpp"
 #include "basalt/core/vmm.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/platform/file.hpp"
@@ -12,6 +13,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <memory>
@@ -30,6 +32,14 @@ static int g_fail = 0;
     } while (0)
 
 namespace {
+
+void set_bounce(const char* v) {
+#ifdef _WIN32
+    _putenv_s("BASALT_TIER_BOUNCE", v);
+#else
+    setenv("BASALT_TIER_BOUNCE", v, 1);
+#endif
+}
 
 constexpr int kLayers = 3, kExperts = 48, kSlots = 8, kDim = 256, kQ4K = 12;
 
@@ -130,7 +140,12 @@ int main() {
     CHECK(fd >= 0);
     if (fd < 0) return 1;
 
-    for (int k : {1, 2, 3}) {
+    // 11..13: the same rule with every RAM layer pageable, the promotions through page-locked places
+    for (int mode : {1, 2, 3, 11, 12, 13}) {
+        const int k = mode % 10;
+        const bool pageable = mode > 10;
+        core::set_host_pin_cap(pageable ? 1 : 0);
+        set_bounce(pageable ? "4" : "0");
         core::ExpertTierSpec spec;
         spec.area = "basalt test";
         spec.name = "test";
@@ -162,6 +177,9 @@ int main() {
         CHECK(ok);
         if (!ok) return 1;
         CHECK(tier.slots() == (int64_t) kLayers * kSlots);
+#ifdef _WIN32
+        if (pageable) CHECK(!tier.registered_layer(0));   // else the places below are never used
+#endif
 
         // single-expert lookups: the tier's hits equal the rule's, token by token
         Model model(k);
@@ -186,8 +204,10 @@ int main() {
         }
         tier.settle();
         CHECK(tier.lookups() == (int64_t) kTokens * kLayers);
-        std::printf("expert_tier_test: k=%d hit rate %.3f (%lld of %d)\n", k, (double) tier.hits() / (double) tier.lookups(),
-                    (long long) tier.hits(), kTokens * kLayers);
+        std::printf("expert_tier_test: k=%d%s hit rate %.3f (%lld of %d)\n", k, pageable ? " pageable" : "",
+                    (double) tier.hits() / (double) tier.lookups(), (long long) tier.hits(), kTokens * kLayers);
+        if (pageable && !tier.registered_layer(0)) CHECK(tier.bounced() > 0);
+        if (!pageable) CHECK(tier.bounced() == 0);
 
         // every expert the tier says a slot holds is the pack's bytes
         int checked = 0;
@@ -236,6 +256,8 @@ int main() {
         CHECK(checked == kLayers * kSlots);
         cudaFreeHost(h_rows);
     }
+    core::set_host_pin_cap(0);
+    set_bounce("0");
     // a bounded lend (ExpertTierSpec::lend_segment) with copies weighted by layer: half the arena goes, every layer keeps a
     // prefix of its slots in proportion to its share and its most recently used experts, every slot it says it holds has
     // the pack's bytes, and reclaim maps the slots again

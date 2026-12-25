@@ -416,6 +416,7 @@ public:
     /// A prompt may borrow the settled reader between windows. Drain it before returning to decode.
     FileReads* prompt_reader() { return reads_open() ? &reads_ : nullptr; }
     bool registered_layer(int layer) const { return cuda_pinned(layer); }
+    uint64_t bounced() const { return bounced_.load(std::memory_order_relaxed); }
     /// Whether every byte of the expert's RAM copy lies in the layer's registered part, so a kernel may read it.
     bool registered_expert(int layer, int e) const {
         return cuda_pinned(layer) && pinned(layer, e) &&
@@ -535,6 +536,7 @@ private:
     float* peer_rows_ = nullptr;            ///< the mapped rows the second cards share with the CPU pool, while open() runs
     int main_homes_ = 0;                    ///< the homes the main card can hold, while open() runs
     bool load_rank(std::string& err);
+    void open_bounce();
     /// `n` copies in each layer, or with `base_shares` each layer's base arena share (base_n).
     bool seed_copies(int64_t n, bool base_shares = false);
     void seed_copies_enqueue(int64_t n, bool base_shares);
@@ -682,6 +684,13 @@ private:
     std::vector<cudaEvent_t> events_;       ///< [event] behind a copy's last piece in
     std::vector<cudaEvent_t> out_events_;   ///< [event] behind the last piece out of the home a promotion replaces
     std::vector<int> free_events_;
+    /// Page-locked places a promotion out of a pageable layer goes through (BASALT_TIER_BOUNCE=N places, 0 or unset: such
+    /// layers keep the copies the start gave them).
+    uint8_t* bounce_ = nullptr;
+    uint64_t bounce_bytes_ = 0;             ///< a place's size, the largest expert's
+    std::vector<int> bounce_free_;
+    std::vector<int> bounce_of_event_;      ///< [event] the place its copy reads (-1: none)
+    std::atomic<uint64_t> bounced_{0};             ///< promotions that went through a place
     int claims_ = 0;                        ///< copies claimed since the last begin_token (at most claim_cap_)
     int claim_cap_ = 0;                     ///< what this window may claim
     std::atomic<int> window_tokens_{1};     ///< the rows of the window being fetched (begin_token), at least one

@@ -149,10 +149,11 @@ struct TierExperts::Impl {
         const double wall = std::chrono::duration<double>(t_end - st_t0).count();
         basalt::log::info("basalt mistral5",
                           "cpu experts over %llu layer visits (%llu rows): %.1f experts a visit, %.1f MiB a visit, pool %.1f GB/s "
-                          "while it reads, pool %.0f us and visit %.0f us a visit, visits %.0f%% of the wall",
+                          "while it reads, pool %.0f us and visit %.0f us a visit, visits %.0f%% of the wall, %llu copies out of pageable layers so far",
                           (unsigned long long) st_visits, (unsigned long long) st_rows, (double) st_experts / st_visits,
                           (double) st_bytes / st_visits / 1048576.0, st_pool_s > 0 ? st_bytes / st_pool_s / 1e9 : 0.0,
-                          1e6 * st_pool_s / st_visits, 1e6 * st_run_s / st_visits, wall > 0 ? 100.0 * st_run_s / wall : 0.0);
+                          1e6 * st_pool_s / st_visits, 1e6 * st_run_s / st_visits, wall > 0 ? 100.0 * st_run_s / wall : 0.0,
+                          (unsigned long long) tier->bounced());
         st_visits = st_rows = st_experts = st_bytes = 0;
         st_pool_s = st_run_s = 0;
     }

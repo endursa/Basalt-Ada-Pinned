@@ -16,6 +16,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <string>
 #include <thread>
@@ -464,6 +465,31 @@ kernels::ResidentTabs ExpertTier::held_tabs(int layer) const {
     return t;
 }
 
+// Places for the promotions out of pageable layers. Only without a second card and without file refills: a place is read
+// by the copy stream alone and comes back when the copy lands.
+void ExpertTier::open_bounce() {
+    const char* v = std::getenv("BASALT_TIER_BOUNCE");
+    const int n = v ? std::clamp(std::atoi(v), 0, 64) : 0;
+    if (n == 0 || bounce_ || !peers_.empty() || homes_.file > 0 || homes_.main > 0) return;
+    int pageable = 0;
+    for (int l = 0; l < n_layers_; ++l) {
+        pageable += !cuda_pinned(l);
+        bounce_bytes_ = std::max<uint64_t>(bounce_bytes_, s_.layers[(size_t) l].blob_bytes);
+    }
+    if (pageable == 0) return;
+    void* p = nullptr;
+    if (cudaHostAlloc(&p, (size_t) (bounce_bytes_ * (uint64_t) n), cudaHostAllocDefault) != cudaSuccess) {
+        (void) cudaGetLastError();
+        basalt::log::warn(s_.area.c_str(), "no page-locked places for promotions: %d pageable layers keep their first copies", pageable);
+        return;
+    }
+    bounce_ = (uint8_t*) p;
+    bounce_of_event_.assign(events_.size(), -1);
+    for (int i = n - 1; i >= 0; --i) bounce_free_.push_back(i);
+    basalt::log::info(s_.area.c_str(), "%d pageable layers promote through %d page-locked places (%.0f MiB)", pageable, n,
+                      (double) (bounce_bytes_ * (uint64_t) n) / 1048576.0);
+}
+
 // The RAM tier's experts have landed (the pass's pinned staging is freed by then): its spans are pinned.
 bool ExpertTier::land_ram(std::string& err) {
     if (!ram_queued_) return true;
@@ -502,6 +528,7 @@ bool ExpertTier::land_ram(std::string& err) {
             return false;
         }
     }
+    if (cover_ > 0) open_bounce();
     // Drop the experts' file pages on small ranges or when memory is tight; keep them cached when plenty of RAM remains free.
     if (!should_keep_page_cache(s_.range.size()))
         platform::advise_dontneed(s_.fd, s_.range.offset, s_.range.size());

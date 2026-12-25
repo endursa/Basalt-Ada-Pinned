@@ -34,6 +34,10 @@ void ExpertTier::apply(const Pending& p) {
     res_[in] = p.slot;
     busy_[(size_t) p.slot] = 0;
     free_events_.push_back(p.event);
+    if (bounce_ && bounce_of_event_[(size_t) p.event] >= 0) {
+        bounce_free_.push_back(bounce_of_event_[(size_t) p.event]);
+        bounce_of_event_[(size_t) p.event] = -1;
+    }
     if (p.out >= 0) {   // the home that left has its RAM place, and the one that came gives its own up
         ram_idx_[(size_t) p.layer * n_expert_ + p.out] = p.place;
         spare_[(size_t) p.layer] = ram_idx_[in];
@@ -957,7 +961,9 @@ void ExpertTier::release_fetch(cudaStream_t main) {
 void ExpertTier::promote(int layer, const Lookup& lk) {
     if (s_.diag_tier_frozen) return;
     for (int i = 0; i < lk.k; ++i) {
-        if (lk.dev[i] || lk.fetched[i] || lk.dropped[i] || !pinned(layer, lk.experts[i]) || !cuda_pinned(layer)) continue;   // pinned sources only
+        if (lk.dev[i] || lk.fetched[i] || lk.dropped[i] || !pinned(layer, lk.experts[i])) continue;
+        const bool bounce = !cuda_pinned(layer);   // pinned sources only: a pageable one goes through a page-locked place
+        if (bounce && bounce_free_.empty()) continue;
         // with the RAM tier caching the file, the experts the CPU keeps computing; else a repeat miss
         if (reads_.is_open() && s_.admit_uses == 0 ? !core::policy::count_use(uses_[(size_t) layer * n_expert_ + lk.experts[i]]) : !lk.again[i]) continue;
         if (s_.admit_margin > 0 && !looks_.empty()) {   // only an expert looked up enough more than its victim
@@ -972,6 +978,16 @@ void ExpertTier::promote(int layer, const Lookup& lk) {
                 const int lv = vo >= 0 ? looks_[(size_t) layer * n_expert_ + vo] : 0;
                 if ((int) looks_[(size_t) layer * n_expert_ + lk.experts[i]] < lv + s_.admit_margin) continue;
             }
+        }
+        if (bounce) {
+            const int at = bounce_free_.back();
+            uint8_t* place = bounce_ + (size_t) at * bounce_bytes_;
+            if (claim(layer, lk.experts[i], place, copy_stream_, /*homes_too=*/true, /*whole=*/false, /*later=*/true) < 0) continue;
+            std::memcpy(place, lk.host[i], (size_t) blob_bytes_at(layer, lk.experts[i]));   // before issue() reads it
+            bounce_free_.pop_back();
+            bounce_of_event_[(size_t) queue_.back().p.event] = at;
+            bounced_.fetch_add(1, std::memory_order_relaxed);
+            continue;
         }
         if (!move_to_peer(layer, lk.experts[i], lk.host[i]))
             claim(layer, lk.experts[i], lk.host[i], copy_stream_, /*homes_too=*/true, /*whole=*/false, /*later=*/true);
