@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <vector>
@@ -77,6 +78,8 @@ public:
     /// Whether host memory (including leaf/cgroup cap and `ram_reserve` via `platform::ram_usable`) allows pinning all layers.
     static bool can_pin_all(const Geometry& g, const platform::HostMemory& hm, uint64_t ram_reserve) {
         if (g.v_layers <= 2) return false;
+        // BASALT_MISTRAL5_VISION_STREAM=1: always the ring, so on a machine whose RAM the experts fill the encoder takes none of it
+        if (const char* v = std::getenv("BASALT_MISTRAL5_VISION_STREAM"); v && *v && *v != '0') return false;
         const uint64_t full = staged_bytes_full(g);
         constexpr uint64_t kPinHeadroom = 4ull << 30;
         const uint64_t usable = platform::ram_usable(hm, ram_reserve, /*page_locked=*/true);

@@ -158,6 +158,9 @@ when the answer starts. `--vision cpu` and a GPU number (the sidecar) are refuse
 gets a 400. A picture is read at its own aspect ratio, up to 1,540 pixels a side, one row of the model's width for each 28 x 28
 pixel cell, so a 448 x 336 picture is 192 rows plus 12 line breaks, and a 1,316 x 1,080 one about 1,900.
 
+Where the free RAM does not hold the encoder's weights and 4 GiB more, only two layers' worth are staged and each layer is read
+from the pack as a picture needs it. `BASALT_MISTRAL5_VISION_STREAM=1` always does that: for a machine whose RAM the experts fill.
+
 Checked on a short set of pictures (shapes and colours, printed text, a chart, a CPU graph, a diagram, a 56-pixel square): every
 answer names what the picture shows; two pictures in one turn keep their order; a picture in an earlier turn is answered from two
 turns later; decode speed after the pictures is within a few percent of what it was before them. `tools/mistral5_vision_gate.py`
