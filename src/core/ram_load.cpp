@@ -494,8 +494,10 @@ bool RamAllocation::allocate(uint64_t bytes, bool pin, bool huge, bool all_devic
             const auto track_name = [&]() -> std::string {
                 return shared ? "shared" : ("CUDA" + std::to_string(cur_dev));
             };
-            const auto vram_cap_from = [](uint64_t nvml_vf, uint64_t cuda_vf, bool has_nvml) -> uint64_t {
-                if (has_nvml) return nvml_vf > kNvmlHeadroom ? (nvml_vf - kNvmlHeadroom) * kNvmlPinRatio : 0;
+            // NVML counts the card's committed pages, and the tier's arena commits at an uncertain moment: the same start
+            // reads 15 GiB free or 0.9. A cap the user gave is bounded by the runtime's own figure instead, which does not move.
+            const auto vram_cap_from = [given](uint64_t nvml_vf, uint64_t cuda_vf, bool has_nvml) -> uint64_t {
+                if (has_nvml && !given) return nvml_vf > kNvmlHeadroom ? (nvml_vf - kNvmlHeadroom) * kNvmlPinRatio : 0;
                 constexpr uint64_t kCudaHeadroom = 256ull << 20;
                 return cuda_vf > kCudaHeadroom ? (cuda_vf - kCudaHeadroom) * 64ull : 0;
             };
