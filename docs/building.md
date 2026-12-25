@@ -4,6 +4,9 @@
 environment into `.venv` (the [README](../README.md)'s quick start). The rest of this page is for builds of your own:
 some models, the tests, another generator. Windows: [platforms](platforms.md).
 
+**For an RTX 40-series card, configure by hand with `-DCMAKE_CUDA_ARCHITECTURES=89`**, as the README does. Without it, the
+presets included, an x64 build is for Blackwell (sm_120) and refuses an Ada card.
+
 For a concise Windows x64 setup and build command, see [Windows build](windows-build.md).
 
 ## What a build needs

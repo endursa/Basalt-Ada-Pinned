@@ -25,11 +25,12 @@ two cases:
 - **Uncalibrated BF16 rows (`fp4q_cuda`):** `checkpoint_qwen35.fp4q_bf16` (used by the Gemma 4, Qwen 3.5/3.6, Hy4-flash
   and Inkling 2 converters) calls `tools/convert/fp4q_cuda.cu` when its shared library is built beside `fp4q_cuda.py`,
   producing output bit-identical to `fp4q_rows` without torch, and falls back silently to `fp4q_rows` on the CPU when
-  the library is absent or no GPU answers. Build from `tools/convert/`:
+  the library is absent or no GPU answers. Build from `tools/convert/`
+  (`sm_89` is Ada; use `sm_120` on Blackwell):
 
   ```sh
-  nvcc -O3 -fmad=false -arch=sm_120 -I../../include -Xcompiler -fPIC --shared -o libfp4q_cuda.so fp4q_cuda.cu   # Linux
-  nvcc -O3 -fmad=false -arch=sm_120 -I../../include --shared -o fp4q_cuda.dll fp4q_cuda.cu                      # Windows
+  nvcc -O3 -fmad=false -arch=sm_89 -I../../include -Xcompiler -fPIC --shared -o libfp4q_cuda.so fp4q_cuda.cu   # Linux
+  nvcc -O3 -fmad=false -arch=sm_89 -I../../include --shared -o fp4q_cuda.dll fp4q_cuda.cu                      # Windows
   ```
 
 ## Building one

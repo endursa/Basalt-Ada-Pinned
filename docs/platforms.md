@@ -1,12 +1,14 @@
 # Platforms
 
-Linux x64 and Windows x64 with NVIDIA Blackwell (sm_120), and Arm64 with an integrated Blackwell GPU (sm_121): Linux on the DGX
-Spark and Windows on Arm on the RTX Spark laptops, described in [arm64](arm64.md). Linux x64 is where the engine is tested and
+This fork targets Linux x64 and Windows x64 with NVIDIA Ada Lovelace (sm_89, RTX 40-series): build with
+`-DCMAKE_CUDA_ARCHITECTURES=89`. The upstream targets stay in the source: Blackwell (sm_120) on x64, and Arm64 with an
+integrated Blackwell GPU (sm_121), Linux on the DGX Spark and Windows on Arm on the RTX Spark laptops, described in
+[arm64](arm64.md). Linux x64 is where the engine is tested and
 benchmarked. CI builds all four and runs the CPU tests on each. The GPU tests and the quality suite need a card.
 
-The main card is this build's Blackwell (sm_120 on x86-64, sm_121 on Arm64), with one exception in the multi-GPU tier: when built with `-DPEER_ADA=ON` or `-DPEER_AMPERE=ON`, a second card of sm_89 (Ada) or sm_86 / sm_80 (Ampere) can be a Flash-Next, GLM-5.3-Flash, DeepSeek or Hy4-flash peer that holds and
-computes experts (`gpu-mode peer`, [GPUs](configuration/gpus.md#an-older-peer-card)); every other path and every other
-architecture is Blackwell-only.
+A build runs on cards of the one compute capability it was compiled for (sm_89 here), with one exception in the multi-GPU tier: when built with `-DPEER_AMPERE=ON`, a second card of sm_86 / sm_80 (Ampere) can be a Flash-Next, GLM-5.3-Flash, DeepSeek or Hy4-flash peer that holds and
+computes experts (`gpu-mode peer`, [GPUs](configuration/gpus.md#an-older-peer-card)); every other path
+needs the build's own capability. A Blackwell build also takes an Ada peer with `-DPEER_ADA=ON`.
 
 | | Linux | Windows | Linux Arm64 | Windows Arm64 |
 | --- | --- | --- | --- | --- |

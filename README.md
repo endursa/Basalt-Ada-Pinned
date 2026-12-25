@@ -1,18 +1,62 @@
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/basalt-ada-lockup-dark.png"><img src="assets/basalt-ada-lockup-light.png" alt="Basalt-Ada" width="460"></picture></p>
+# Basalt-Ada-Pinned
 
-**Basalt-Ada** is the NVIDIA Ada Lovelace (`sm_89`) fork of [Basalt v0.10.0](https://github.com/jesdga95/basalt/tree/v0.10.0). It runs **Qwen3.8-Flash-Next**, **DeepSeek-V4.1-Flash**, **Qwen3.8-27B**, **Qwen4-35B-A3B**, **Qwen3.6-35B-A3B**, **Hy4-flash**, **Inkling 2 Mini**, **ERNIE-5.5-Flash**, **Gemma 4**, **GLM-5.3-Flash**, **Mistral 5 Nano** and **Muse Glimmer 1.5** locally on Linux and Windows x64. The main GPU must be an Ada Lovelace card (RTX 40-series). Mixture-of-experts models can keep additional experts in system RAM or on peer GPUs (including `-DPEER_AMPERE=ON` for `sm_86` peers). The server speaks the OpenAI and Anthropic APIs.
+**Basalt-Ada-Pinned** is a fork of [Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada), the NVIDIA Ada Lovelace (`sm_89`) fork of [Basalt](https://github.com/jesdga95/basalt). It is tuned for **Mistral 5 Nano (95B-A7B, MXFP4 pack) on Windows** with one 24 GB RTX 40-series card and 64 GB RAM: with `--pin-cap-gib`, every expert in system RAM is page-locked, which brings decode back to full speed. All other models and features are unchanged from Basalt-Ada (Qwen, DeepSeek, Gemma, GLM and more, on Linux and Windows x64; OpenAI and Anthropic APIs). The changes below are offered upstream ([KurrynDev13/Basalt-Ada#115](https://github.com/KurrynDev13/Basalt-Ada/issues/115)).
 
 <p align="center"><img src="docs/img/frontend.gif" alt="The Basalt-Ada web UI while a reply streams" width="720"></p>
 
-Fork issues and pull requests: [KurrynDev13/Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada). Upstream project: [basaltllm.com](https://basaltllm.com) and [Discord](https://discord.gg/HMakYWw9G6).
+## What this fork adds
 
-<p align="center">
-  <a href="https://github.com/sponsors/KurrynDev13"><img src="assets/donate/github.svg" height="44" alt="Sponsor on GitHub"></a>
-  <a href="https://ko-fi.com/kurryndev13"><img src="assets/donate/kofi.svg" height="44" alt="Support on Ko-fi"></a>
-  <a href="https://paypal.me/RhymnoOrioque"><img src="assets/donate/paypal.svg" height="44" alt="Donate on PayPal"></a>
-</p>
+### `--pin-cap-gib N`: page-lock all experts on Windows
 
-## What Basalt-Ada Adds Over Upstream
+With copies-only expert placement, every expert lives in system RAM and the GPU streams them from there. On Windows, Basalt-Ada page-locks (pins) that RAM only up to a computed cap: the WDDM non-local budget, at most **half the RAM**, less **3 GiB**. On a 64 GB machine that is ~29 GiB, so ~16 GiB of the 44.6 GiB of Mistral 5 Nano experts stay pageable, and decode is ~15 % slower than with every expert pinned.
+
+`--pin-cap-gib N` replaces the computed cap with `N` GiB:
+
+```
+basalt serve --model Mistral-5-Nano-Preview-MXFP4.basalt --pin-cap-gib 42
+```
+
+Measured on Windows 11, RTX 4090 (24 GB), 64 GB RAM, Mistral 5 Nano 95B-A7B MXFP4, copies-only, 3 repeats per run:
+
+| Pin cap | Decode, code (tok/s) | Decode, prose (tok/s) | 42k-token prompt | Driver events |
+|---|---|---|---|---|
+| 36 GiB | 105.3 | 105.6 | 9 s | 0 |
+| 38 GiB | 105.5 - 110.0 | 108.4 - 110.0 | 9 s | 0 |
+| **42 GiB** (all experts pinned) | **116.8 - 119.6** | **120.1 - 121.8** | **8 s** | **0** |
+
+The pin cap does not change how much RAM is free: the experts sit in RAM either way, the cap only decides whether they are pinned. Pick `N` below the "Shared GPU memory" that Task Manager shows for the card (47.9 GB here; 42 GiB pinned showed 43.5 GB used). Past what the driver can back, the start ends right after pinning instead of running slow.
+
+### Faster decode with experts in RAM (from the v0.10 branch on)
+
+About 80 % of the inputs to an expert's down projection are zero. The down weights are now laid out by column, so the CPU and the GPU skip the zero columns while decoding. This ports upstream Basalt work to `sm_89` and AVX2: [#3827](https://github.com/jesdga95/basalt/pull/3827) by 7catdev, [#3949](https://github.com/jesdga95/basalt/pull/3949) by Giveen and [#4104](https://github.com/jesdga95/basalt/pull/4104) by Andreas. It is on by default for Mistral 5 Nano MXFP4 packs. Basalt-Ada v0.11 has it too.
+
+Same machine as above (Ryzen 7 5800X3D, DDR4-3600), 256K context, `--spec 4 --pin-cap-gib 42`, 4 alternating runs per build with 3 repeats each:
+
+| Build | Decode, code (tok/s) | Decode, prose (tok/s) | 242k-token prompt (tok/s) |
+|---|---|---|---|
+| before | 147.6 | 128.0 | 6,252 |
+| **sparse down projection** | **177.4 (+20 %)** | **151.5 (+18 %)** | 6,296 |
+
+A private set of 8 coding tasks and 4 calculation questions, 8 runs per build at 64K context, showed no quality loss: 7.75 against 7.88 tasks and 4.00 against 3.75 questions solved on average.
+
+### Also in this fork
+
+- **`--expert-homes auto|keep` (v0.9 and v0.10 branches only):** `keep` makes the main card hold fixed expert homes instead of copies only. The KV pool's pages are held before homes are placed, the homes are sized for the smallest prompt chunk, and a long prompt can borrow the copies beside the homes. `auto` (the default) is unchanged upstream behaviour.
+- **`BASALT_MISTRAL5_BUS=N` (from the v0.10 branch on, experimental, off by default):** the card reads one of every `N` missing experts itself over PCIe while the CPU computes the rest, an idea from NInfer. `N=4` made no measurable difference here (+0.5 %) and `N=2` was 3 % slower; a machine with slower RAM or a weaker CPU may differ.
+- **`BASALT_MISTRAL5_VISION_STREAM=1` (v0.11 branch):** the image encoder keeps two layers in page-locked RAM (0.27 GiB instead of 3.1 GiB) and reads the others from the pack per picture, so `--vision dynamic` does not push experts out of a 64 GB machine's RAM. Without it, the encoder streams only when RAM is already short before the experts load.
+- **CPU pool log (from the v0.10 branch on):** a regular log line with the experts per layer visit, the pool's read rate and its share of the decode time.
+- **Start-up logs** for the expert placement, pinned against pageable RAM, the tier plan and VRAM along the start.
+- **No `--vram-reserve-mib` workaround needed** for Mistral 5 Nano in copies-only mode: the KV cache and long prompts take their room by lending copies.
+- **Windows commit limit (from v0.10 on):** v0.10 counts the commit charge as available RAM, and Windows also charges VRAM to it, so a 95B model on 64 GB RAM needs about 80 GB of commit. With a small system-managed page file the load stops before Windows grows the file. `--commit-check grow` (the default in this fork, from the v0.10 branch on) counts what the page files can still grow by, up to their maximum and the disk's free space; `strict` is the v0.10 reading, `off` reads physical RAM only. v0.11 loads without it, but plans with the commit that is free at that moment: with 55 GB free here, unmodified v0.11.0-ada.1 kept 20 - 24 % of the experts on the card instead of 35 % with `grow`; with 62 GB free there was no difference. A fixed page file (e.g. 32 - 64 GB) also avoids the stop.
+
+### Branches
+
+| Branch | Base | State |
+|---|---|---|
+| [`ada-expert-placement-v010`](https://github.com/endursa/Basalt-Ada-Pinned/tree/ada-expert-placement-v010) | v0.10.0-ada.2 | current, in daily use; CPU tests: 180 passed, 1 skipped |
+| [`ada-expert-placement`](https://github.com/endursa/Basalt-Ada-Pinned/tree/ada-expert-placement) | v0.9.0-ada.2 | previous; without the sparse down projection |
+
+## What Basalt-Ada adds over Basalt
 
 - **Native `sm_89` CUDA kernels:** `hc_fused` `cp.async` fast paths, NVFP4/MXFP8/MMQ prefill, wide `Q8_0`/`Q6_K`/`Q5_K`/`Q4_K` decode, `Q6_K` AVX2 CPU offload, and `Q4_1`/`Q4_0` PLE table decode.
 - **Hybrid `k8v4` paged KV streaming:** `--kv k8v4 --kv-resident` to fit long context on 8 GB to 16 GB cards.
@@ -34,88 +78,27 @@ Fork issues and pull requests: [KurrynDev13/Basalt-Ada](https://github.com/Kurry
 
 ## Quick start
 
-Either unpack a prebuilt archive (Linux and Windows x64) from a
-[release](https://github.com/KurrynDev13/Basalt-Ada/releases) and make the server's Python environment in its folder with
-[uv](https://docs.astral.sh/uv/getting-started/installation/):
+Build on Windows from a "x64 Native Tools" prompt of Visual Studio 2022+ with the CUDA 13 toolkit (on Linux the same
+commands work with GCC 13+ and Ninja):
 
 ```sh
-cd basalt-ada-vX.Y.Z-linux-x64
-uv sync                                 # .venv with the packages uv.lock pins, and a Python 3.12+ if the machine has none
-```
-
-Or build from source, which also makes `.venv` (and fetches uv when it is not installed):
-
-```sh
-git clone https://github.com/KurrynDev13/Basalt-Ada && cd Basalt-Ada
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=89 -DBASALT_MODELS=all
-cmake --build build                     # bin/basalt, bin/basalt-bench, bin/basalt-vision
-```
-
-Optional, to build only some models (or add `-DPEER_AMPERE=ON` for `sm_86` peer expert tiers):
-
-```sh
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=89 -DBASALT_MODELS=qwen4exp
+git clone -b ada-expert-placement-v010 https://github.com/endursa/Basalt-Ada-Pinned && cd Basalt-Ada-Pinned
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=89 -DBASALT_MODELS=mistral5
 cmake --build build
+bin/basalt doctor                       # names each missing piece (driver, GPU, cuBLAS, Python packages) with its fix
 ```
 
-Then check the machine. `basalt doctor` names each missing piece (driver, GPU, cuBLAS, Python packages) in one line with
-its fix, and `basalt serve` runs the same checks before it starts. The Windows archive needs the CUDA 13 cuBLAS DLLs at
-run time: download a CUDA 13 `libcublas` zip from NVIDIA's redist folder
-(`https://developer.download.nvidia.com/compute/cuda/redist/libcublas/windows-x86_64/`, or `windows-arm64/` on Arm64)
-and copy `bin\x64\cublas64_13.dll` and `bin\x64\cublasLt64_13.dll` (`bin\arm64\` on Arm64) beside `basalt.exe` (or put
-that folder on `PATH`), or install the CUDA 13 toolkit; `doctor` names the cuBLAS DLL it could not load:
+`-DBASALT_MODELS=all` builds every model. Download the Mistral 5 Nano pack ([details](docs/models/mistral5.md)) and serve
+it with every expert pinned:
 
 ```sh
-bin/basalt doctor
+uv tool run --from huggingface-hub hf download jesdga/Mistral-5-Nano-Basalt Mistral-5-Nano-Preview-MXFP4.basalt --local-dir models
+bin/basalt serve --model models/Mistral-5-Nano-Preview-MXFP4.basalt --alias nano --max-context 65536 --pin-cap-gib 42
 ```
 
-On Windows, run `.\bin\basalt.exe doctor` from PowerShell.
-
-If you serve from a config file, run `bin/basalt doctor --config basalt_config.json` with the same file.
-This checks the configured host, port and model paths. A bare `doctor` checks the default port 8080.
-
-This example uses one Ada Lovelace card. From the Basalt-Ada folder, download the [Qwen4 NVFP4 pack](docs/models/qwen4-35b-a3b.md):
-
-```sh
-uv tool run --from huggingface-hub hf download jesdga/Qwen4-35B-A3B-Basalt Qwen4-35B-A3B-NVFP4.basalt --local-dir models
-```
-
-`uv tool run` runs the Hugging Face CLI in a separate Python environment. If CMake fetched `uv` during a source build,
-replace `uv` in the command with the executable path printed after `made by` in the configure output. Quote the path if it
-contains spaces. In PowerShell, use `& "<path-to-uv.exe>" tool run ...`.
-
-Put the settings in `basalt_config.json`:
-
-```json
-{
-  "version": 2,
-  "models": [{ "model": "models/Qwen4-35B-A3B-NVFP4.basalt", "alias": "qwen4", "gpu": 0, "kv": "int8", "max-context": 8192 }],
-  "server": { "port": 8080 }
-}
-```
-
-```sh
-bin/basalt serve --config basalt_config.json
-```
-
-On Windows, start it with `.\bin\basalt.exe serve --config basalt_config.json`. The console logs `loaded` when the weights are ready. A client can check the `loaded` field at `http://127.0.0.1:8080/health`.
-
-Send the first message with the OpenAI-compatible API:
-
-```sh
-curl -sS http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \
-  -d '{"model":"qwen4","messages":[{"role":"user","content":"Reply with the word ready."}],"max_tokens":32,"reasoning_effort":"none"}'
-```
-
-In PowerShell:
-
-```powershell
-$body = '{"model":"qwen4","messages":[{"role":"user","content":"Reply with the word ready."}],"max_tokens":32,"reasoning_effort":"none"}'
-(Invoke-RestMethod -Uri 'http://127.0.0.1:8080/v1/chat/completions' -Method Post -ContentType 'application/json' -Body $body).choices[0].message.content
-```
-
-See [configuration](docs/configuration/index.md) and [example configurations](docs/configuration/examples.md) for other context sizes and multi-GPU setups.
-The server's own API reference is at `/openapi.json`, rendered as Swagger UI at `/docs` and ReDoc at `/redoc` ([api](docs/api.md)).
+The console logs `loaded` when the weights are ready (`http://127.0.0.1:8080/health`). The server speaks the OpenAI API
+at `http://127.0.0.1:8080/v1` and the Anthropic API at `/v1/messages`; its reference is at `/docs`. See
+[configuration](docs/configuration/index.md) for config files, other models and multi-GPU setups.
 
 ## Models
 
