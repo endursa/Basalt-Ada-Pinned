@@ -565,6 +565,30 @@ bool ExpertTier::load_rank(std::string& err) {
     return core::build_expert_rank(pairs, total_layers, s_.profile_layer_lo, n_layers_, n_expert_, rank_, err);
 }
 
+// Placement only: a file that cannot be read or written costs the warm start, never the run.
+void ExpertTier::open_heat() {
+    const char* v = std::getenv("BASALT_TIER_HEAT");
+    if (!v || !*v || n_layers_ <= 0 || n_expert_ <= 0 || s_.profile_layers > 0) return;
+    heat_path_ = v;
+    uint64_t mark = 14695981039346656037ull;   // the experts' places in the file: another model or packing differs
+    for (int l = 0; l < n_layers_; ++l)
+        for (uint64_t x : {(uint64_t) blob_off_at(l, 0), (uint64_t) blob_bytes_at(l, 0)}) mark = (mark ^ x) * 1099511628211ull;
+    heat_.open(n_layers_, n_expert_, mark);
+    std::string why;
+    if (heat_.load(heat_path_, why)) {
+        rank_ = heat_.rank(rank_);
+        basalt::log::info(s_.area.c_str(), "expert use of earlier runs: %s orders the start's VRAM copies", heat_path_.c_str());
+    } else {
+        basalt::log::info(s_.area.c_str(), "expert use is counted into %s (%s)", heat_path_.c_str(), why.c_str());
+    }
+}
+
+void ExpertTier::save_heat() {
+    if (!heat_.active() || !heat_.dirty()) return;
+    std::string why;
+    if (!heat_.save(heat_path_, why)) basalt::log::warn(s_.area.c_str(), "the experts' use was not saved: %s", why.c_str());
+}
+
 uint64_t ExpertTier::slot_cap(int layer, int32_t slot) const {
     const int64_t nb = base_slots();
     if (slot >= 0 && slot < nb) {

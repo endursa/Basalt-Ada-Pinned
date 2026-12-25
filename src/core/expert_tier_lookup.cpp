@@ -123,6 +123,10 @@ void ExpertTier::begin_token(int n_tokens) {
         for (uint16_t& u : uses_) u >>= 1;
     if (!looks_.empty() && core::policy::crosses(token_, (uint64_t) n_tokens, (uint64_t) s_.victim_half_life))
         for (uint16_t& u : looks_) u >>= 1;
+    if (heat_.active()) {
+        if (core::policy::crosses(token_, (uint64_t) n_tokens, ExpertHeat::kHalfLife)) heat_.decay();
+        if (core::policy::crosses(token_, (uint64_t) n_tokens, ExpertHeat::kSaveEvery)) save_heat();
+    }
     token_ += (uint64_t) n_tokens;
     claims_ = 0;
     claim_cap_ = s_.claims_per_row > 0 ? s_.claims_per_row * std::max(n_tokens, 1) : (int) kMaxPending;
@@ -157,6 +161,7 @@ bool ExpertTier::lookup(int layer, const int32_t* ids, int k, Lookup& lk, std::s
         stamp_[idx] = now;
         map_.note(layer, e);
         if (!looks_.empty()) core::policy::count_look(looks_[idx]);
+        if (heat_.active()) heat_.count(idx);
         const int32_t s = res_[idx];
         lk.peer[i] = nullptr;
         if (s >= 0) {

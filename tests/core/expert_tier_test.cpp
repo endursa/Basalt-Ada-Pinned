@@ -33,13 +33,14 @@ static int g_fail = 0;
 
 namespace {
 
-void set_bounce(const char* v) {
+void set_env(const char* name, const char* v) {
 #ifdef _WIN32
-    _putenv_s("BASALT_TIER_BOUNCE", v);
+    _putenv_s(name, v);
 #else
-    setenv("BASALT_TIER_BOUNCE", v, 1);
+    setenv(name, v, 1);
 #endif
 }
+void set_bounce(const char* v) { set_env("BASALT_TIER_BOUNCE", v); }
 
 constexpr int kLayers = 3, kExperts = 48, kSlots = 8, kDim = 256, kQ4K = 12;
 
@@ -258,6 +259,63 @@ int main() {
     }
     core::set_host_pin_cap(0);
     set_bounce("0");
+    // BASALT_TIER_HEAT: a run that routes the last experts writes their use down, and the next start holds them from the
+    // first token on, with the pack's bytes
+    {
+        const std::string heat = std::string(BASALT_TEST_TMPDIR) + "/expert_tier_test.heat";
+        std::remove(heat.c_str());
+        set_env("BASALT_TIER_HEAT", heat.c_str());
+        for (int run = 0; run < 2; ++run) {
+            core::ExpertTierSpec spec;
+            spec.area = "basalt test";
+            spec.name = "test";
+            spec.n_layers = kLayers;
+            spec.n_expert = kExperts;
+            spec.top_k = 1;
+            spec.n_embd = spec.n_ff = kDim;
+            for (int l = 0; l < kLayers; ++l) spec.layers.push_back({kQ4K, kQ4K, (uint64_t) l * kExperts * blob, blob, 0.f});
+            spec.path = path;
+            spec.fd = fd;
+            spec.range = core::FileRange(path, 0, data.size());
+            spec.diag_tier_ram = kExperts;
+            spec.diag_tier_vram = kSlots;
+            spec.admit_uses = 2;
+            auto tier_p = std::make_unique<core::ExpertTier>(spec); auto& tier = *tier_p;
+            float* h_rows = nullptr;
+            CHECK(cudaHostAlloc((void**) &h_rows, 128 * kDim * sizeof(float), cudaHostAllocMapped | cudaHostAllocPortable) == cudaSuccess);
+            core::LoadPlan plan;
+            std::string err;
+            const bool ok = tier.open(core::ExpertTier::Reserve{}, h_rows, plan, err) && load_tier(tier, plan, err);
+            if (!ok) std::fprintf(stderr, "heat run %d: %s\n", run, err.c_str());
+            CHECK(ok);
+            if (!ok) return 1;
+            tier.settle();
+            std::vector<uint8_t> back(blob);
+            for (int l = 0; l < kLayers; ++l)
+                for (int e = 0; e < kExperts; ++e) {
+                    const core::ExpertTier::Source src = tier.locate(l, e);
+                    CHECK((src.dev != nullptr) == (run == 0 ? e < kSlots : e >= kExperts - kSlots));
+                    if (!src.dev) continue;
+                    CHECK(cudaMemcpy(back.data(), src.dev, blob, cudaMemcpyDeviceToHost) == cudaSuccess);
+                    CHECK(std::memcmp(back.data(), data.data() + ((size_t) l * kExperts + (size_t) e) * blob, blob) == 0);
+                }
+            for (int t = 0; run == 0 && t < 40; ++t) {
+                tier.begin_token(1);
+                for (int l = 0; l < kLayers; ++l) {
+                    const int32_t id = kExperts - 1 - t % kSlots;
+                    core::ExpertTier::Lookup lk;
+                    CHECK(tier.lookup(l, &id, 1, lk, err));
+                    tier.promote(l, lk);
+                    tier.pump(-1, core::ExpertTier::kAllPieces);
+                }
+            }
+            tier.settle();
+            tier_p.reset();
+            cudaFreeHost(h_rows);
+        }
+        set_env("BASALT_TIER_HEAT", "");
+        std::remove(heat.c_str());
+    }
     // a bounded lend (ExpertTierSpec::lend_segment) with copies weighted by layer: half the arena goes, every layer keeps a
     // prefix of its slots in proportion to its share and its most recently used experts, every slot it says it holds has
     // the pack's bytes, and reclaim maps the slots again

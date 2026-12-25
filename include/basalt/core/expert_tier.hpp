@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "basalt/core/expert_cache.hpp"
+#include "basalt/core/expert_heat.hpp"
 #include "basalt/core/expert_map.hpp"
 #include "basalt/core/model_file.hpp"
 #include "basalt/core/loader.hpp"
@@ -537,6 +538,8 @@ private:
     int main_homes_ = 0;                    ///< the homes the main card can hold, while open() runs
     bool load_rank(std::string& err);
     void open_bounce();
+    void open_heat();
+    void save_heat();
     /// `n` copies in each layer, or with `base_shares` each layer's base arena share (base_n).
     bool seed_copies(int64_t n, bool base_shares = false);
     void seed_copies_enqueue(int64_t n, bool base_shares);
@@ -691,6 +694,9 @@ private:
     std::vector<int> bounce_free_;
     std::vector<int> bounce_of_event_;      ///< [event] the place its copy reads (-1: none)
     std::atomic<uint64_t> bounced_{0};             ///< promotions that went through a place
+    /// The experts' use over the runs (BASALT_TIER_HEAT=FILE; unset: nothing is counted): the start's VRAM copies come from it.
+    ExpertHeat heat_;
+    std::string heat_path_;
     int claims_ = 0;                        ///< copies claimed since the last begin_token (at most claim_cap_)
     int claim_cap_ = 0;                     ///< what this window may claim
     std::atomic<int> window_tokens_{1};     ///< the rows of the window being fetched (begin_token), at least one

@@ -46,6 +46,7 @@ ExpertTier::~ExpertTier() {
     wait_stage_all();
     if (file_.data() != nullptr) platform::ram_guard_reclaim_view(nullptr, 0);   // before the view is unmapped
     report("final");
+    save_heat();
     if (copy_stream_) issue(-1, kAllPieces);
     if (!peer_moves_.empty()) {   // every card: an idle card's sync is cheap, a skipped one leaves a copy in flight
         std::string e;
@@ -138,6 +139,7 @@ bool ExpertTier::open(const Reserve& reserve, float* h_rows, core::LoadPlan& rea
     one_each_ = one_each;
     auto slots_in = [&](uint64_t room, uint64_t left_free) { return (int) core::policy::slots_beside(room, left_free, one_each, n_expert_); };
     if (!load_rank(err)) return false;
+    open_heat();
     const bool unified = core::current_device_unified_memory();
     const uint64_t ram_reserve = platform::ram_reserve();
     const uint64_t plan_extra = core::plan_reserve(ram_reserve) - ram_reserve;
