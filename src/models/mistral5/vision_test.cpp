@@ -4,6 +4,7 @@
 #include "basalt/platform/memory.hpp"
 #include "models/mistral5/vision.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -96,6 +97,23 @@ int main() {
         std::printf("%s pin budget: full=%.2f MiB ring=%.2f MiB ample=%d tight_leaf=%d tight_res=%d\n",
                     ok_pin ? "ok" : "FAIL", full / 1048576.0, ring / 1048576.0, ok_ample, ok_leaf, ok_res);
         fail += !ok_pin;
+    }
+    {   // a one-pixel-wide picture, darker to brighter down its rows: an output row has the shade of its place
+        basalt::vision::Image im;
+        im.w = 1;
+        im.h = 4'000'000;
+        im.rgb.resize((size_t) im.h * 3);
+        for (size_t i = 0; i < im.rgb.size(); ++i) im.rgb[i] = (uint8_t) (i / 3 / 20000);
+        const ImagePlan p = plan_image(im.w, im.h, 1540);
+        std::vector<float> img;
+        preprocess(im, p, img);
+        double worst = 0;   // in steps of the red channel's 256
+        for (int y = 0; y < p.h(); ++y)
+            worst = std::max(worst, std::fabs((img[(size_t) y * p.w()] * 0.26862954 + 0.48145466) * 255 - (y + 0.5) * 200 / p.h()));
+        const bool finite = std::all_of(img.begin(), img.end(), [](float v) { return std::isfinite(v); });
+        const bool ok = p.cols == 1 && p.rows == 55 && finite && worst < 1.5;
+        std::printf("%s 1x4000000: %d x %d cells, red within %.2f of its place's\n", ok ? "ok" : "FAIL", p.cols, p.rows, worst);
+        fail += !ok;
     }
     return fail ? 1 : 0;
 }
