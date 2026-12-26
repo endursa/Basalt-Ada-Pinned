@@ -93,9 +93,17 @@ int main() {
         const bool ok_res = !ImageEncoder::can_pin_all(g, tight_res, 4 * kGiB) &&
                             ImageEncoder::staged_bytes(g, tight_res, 4 * kGiB) == ring;
 
-        const bool ok_pin = full > ring && ok_ample && ok_leaf && ok_res;
-        std::printf("%s pin budget: full=%.2f MiB ring=%.2f MiB ample=%d tight_leaf=%d tight_res=%d\n",
-                    ok_pin ? "ok" : "FAIL", full / 1048576.0, ring / 1048576.0, ok_ample, ok_leaf, ok_res);
+        // a Q8_0 tower takes 34 bytes per 32 values where BF16 takes 64; the ring stays below the whole tower
+        Geometry q = g;
+        q.v_q8 = true;
+        const uint64_t qfull = ImageEncoder::staged_bytes_full(q), qring = ImageEncoder::staged_bytes_ring(q);
+        const double part = (double) qfull / (double) full;
+        const bool ok_q8 = qring < qfull && qring < ring && part > 0.53 && part < 0.54;
+
+        const bool ok_pin = full > ring && ok_ample && ok_leaf && ok_res && ok_q8;
+        std::printf("%s pin budget: full=%.2f MiB ring=%.2f MiB ample=%d tight_leaf=%d tight_res=%d q8=%d (%.2f, %.2f MiB)\n",
+                    ok_pin ? "ok" : "FAIL", full / 1048576.0, ring / 1048576.0, ok_ample, ok_leaf, ok_res, ok_q8,
+                    qfull / 1048576.0, qring / 1048576.0);
         fail += !ok_pin;
     }
     {   // a one-pixel-wide picture, darker to brighter down its rows: an output row has the shade of its place

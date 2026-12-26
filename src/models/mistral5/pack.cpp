@@ -157,6 +157,7 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
         p.tensors.emplace(name, std::move(r));
     }
 
+    if (const TensorRef* t = p.find("v.merger")) g.v_q8 = t->type == 8;
     p.experts_range = p.file.range("experts");
     std::vector<uint8_t> text;
     if (!p.file.read("experts.layout", text, err)) return false;

@@ -47,6 +47,7 @@ struct Geometry {
     bool vision = false;
     int v_layers = 0, v_width = 0, v_ff = 0, v_heads = 0, v_patch = 0, v_image = 0, v_merge = 0;
     float v_theta = 10000.f;
+    bool v_q8 = false;   // the tower's dense matrices are stored Q8_0, else BF16
     int img_token = 10, img_break = 12, img_end = 13;
 
     /// The widest product a decode window's scratch holds (session.cpp, ffh and xq).

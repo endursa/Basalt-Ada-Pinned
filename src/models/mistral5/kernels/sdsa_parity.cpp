@@ -425,7 +425,7 @@ void test_idx_topk_parity(cudaStream_t st) {
         {"chunk_bin_5800_ties_r32", 32, 2048, 150000, 150000, 4, 0, false}, {"chunk_bin_6250_ties_r32", 32, 2048, 150000, 150000, 5, 0, false},
         {"chunk_exponential_partial_r32", 32, 2048, 150000, 90001, 9, 0, false}, {"chunk_exponential_unaligned3", 32, 2048, 150000, 149997, 9, 3, false},
         {"chunk_exponential_topk3000_r32", 32, 3000, 150000, 150000, 9, 0, false}, {"chunk_exponential_r16_400000", 16, 2048, 400000, 400000, 9, 0, false},
-        {"chunk_boundary_tie_r16_400000", 16, 2048, 400000, 400000, 2, 0, false},
+        {"chunk_boundary_tie_r16_400000", 16, 2048, 400000, 400000, 2, 0, false}, {"sampled_exactly_topk_r512", 512, 2048, 70000, 70000, 10, 0, false},
     };
     for (const Case& c : cases) {
         const int64_t ld = c.max_keys + 4;
@@ -437,8 +437,9 @@ void test_idx_topk_parity(cudaStream_t st) {
             float* row = h_sc.data() + (size_t) r * ld + c.align_off;
             if (c.mode == 0) {
                 for (int64_t i = 0; i < c.n_keys; ++i) row[i] = dist(rng);
-            } else if (c.mode == 1) {
+            } else if (c.mode == 1 || c.mode == 10) {
                 std::fill(row, row + c.n_keys, 0.f);
+                for (int i = 0; c.mode == 10 && i < c.top_k; ++i) row[(i * 31 + r) % c.n_keys] = 2.f + 1e-3f * (float) i;
             } else if (c.mode == 2 || c.mode == 4 || c.mode == 5) {
                 const int members = c.mode == 2 ? 4000 : (c.mode == 4 ? 5800 : 6300);
                 for (int64_t i = 0; i < c.n_keys; ++i) row[i] = -1.f;
