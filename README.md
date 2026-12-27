@@ -1,6 +1,6 @@
 # Basalt-Ada-Pinned
 
-**Basalt-Ada-Pinned** is a fork of [Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada), the NVIDIA Ada Lovelace (`sm_89`) fork of [Basalt](https://github.com/jesdga95/basalt). It is tuned for **Mistral 5 Nano (95B-A7B, MXFP4 pack) on Windows** with one 24 GB RTX 40-series card and 64 GB RAM: with `--pin-cap-gib`, (almost) all experts in system RAM are page-locked, which brings decode back to full speed. The current branch, `nemo-v011`, is based on Basalt-Ada v0.11.0-ada.1. All other models and features are unchanged from Basalt-Ada (Qwen, DeepSeek, Gemma, GLM and more, on Linux and Windows x64; OpenAI and Anthropic APIs). The changes below are offered upstream ([KurrynDev13/Basalt-Ada#115](https://github.com/KurrynDev13/Basalt-Ada/issues/115)).
+**Basalt-Ada-Pinned** is a fork of [Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada), the NVIDIA Ada Lovelace (`sm_89`) fork of [Basalt](https://github.com/jesdga95/basalt). It is tuned for **Mistral 5 Nano (95B-A7B, MXFP4 pack) on Windows** with one 24 GB RTX 40-series card and 64 GB RAM: with `--pin-cap-gib`, (almost) all experts in system RAM are page-locked, which brings decode back to full speed. The current branch, `nemo-v011`, is based on Basalt-Ada v0.11.0-ada.3. All other models and features are unchanged from Basalt-Ada (Qwen, DeepSeek, Gemma, GLM and more, on Linux and Windows x64; OpenAI and Anthropic APIs). The changes below are offered upstream ([KurrynDev13/Basalt-Ada#115](https://github.com/KurrynDev13/Basalt-Ada/issues/115)).
 
 <p align="center"><img src="docs/img/frontend.gif" alt="The Basalt-Ada web UI while a reply streams" width="720"></p>
 
@@ -40,9 +40,11 @@ Same machine, NemoChonk Nano 95B-A7B (a Mistral 5 Nano pack), 256K context, `--s
 
 The step from v0.10 to v0.11 includes Basalt-Ada's own v0.11 work; only the last row's gain comes from this fork's switch alone.
 
+The table was measured on the v0.11.0-ada.1 base. The v0.11.0-ada.3 base ran at the same speed within the run-to-run spread (4 alternating starts per build, both with `BASALT_TIER_BOUNCE=8` and `--ram-reserve-mib 1024`): 227.2 against 231.8 tok/s for code, 184.7 against 186.6 for prose, 9,006 against 8,971 for a 242k-token prompt.
+
 **`BASALT_TIER_BOUNCE=N`** (environment variable, off by default): layers whose experts could not be page-locked otherwise keep the VRAM copies they got at the start. With `N` small page-locked buffers, their copies follow the experts in use, as in the pinned layers.
 
-A private set of 8 coding tasks and 4 calculation questions, 8 runs per build, solved 7.75 tasks on both branches and 3.75 (v0.11) against 4.00 (v0.10) questions on average; a run took 13.8 instead of 16.5 minutes.
+A private set of 8 coding tasks and 4 calculation questions, 8 runs per build, solved 7.75 tasks on both branches and 3.75 (v0.11) against 4.00 (v0.10) questions on average; a run took 13.8 instead of 16.5 minutes. On the v0.11.0-ada.3 base it was 7.50 tasks and 4.00 questions, a difference within the spread.
 
 ### Faster decode with experts in RAM (from the v0.10 branch on)
 
@@ -62,6 +64,7 @@ A private set of 8 coding tasks and 4 calculation questions, 8 runs per build at
 - **`--expert-homes auto|keep` (v0.9 and v0.10 branches only):** `keep` makes the main card hold fixed expert homes instead of copies only. The KV pool's pages are held before homes are placed, the homes are sized for the smallest prompt chunk, and a long prompt can borrow the copies beside the homes. `auto` (the default) is unchanged upstream behaviour.
 - **`BASALT_MISTRAL5_BUS=N` (from the v0.10 branch on, experimental, off by default):** the card reads one of every `N` missing experts itself over PCIe while the CPU computes the rest, an idea from NInfer. `N=4` made no measurable difference here (+0.5 %) and `N=2` was 3 % slower; a machine with slower RAM or a weaker CPU may differ.
 - **`BASALT_MISTRAL5_VISION_STREAM=1` (v0.11 branch):** the image encoder keeps two layers in page-locked RAM (0.27 GiB instead of 3.1 GiB) and reads the others from the pack per picture, so `--vision dynamic` does not push experts out of a 64 GB machine's RAM. Without it, the encoder streams only when RAM is already short before the experts load.
+- **`BASALT_TIER_HEAT=FILE` (v0.11 branch, experimental, off by default):** keeps count of the experts in use across runs, so the next start fills its VRAM copies with the most used ones. Which experts sit on the card can change the output slightly.
 - **CPU pool log (from the v0.10 branch on):** a regular log line with the experts per layer visit, the pool's read rate and its share of the decode time.
 - **Start-up logs** for the expert placement, pinned against pageable RAM, the tier plan and VRAM along the start.
 - **No `--vram-reserve-mib` workaround needed** for Mistral 5 Nano in copies-only mode: the KV cache and long prompts take their room by lending copies.
@@ -71,7 +74,7 @@ A private set of 8 coding tasks and 4 calculation questions, 8 runs per build at
 
 | Branch | Base | State |
 |---|---|---|
-| [`nemo-v011`](https://github.com/endursa/Basalt-Ada-Pinned/tree/nemo-v011) | v0.11.0-ada.1 | current, in daily use; 12 targeted CPU tests passed, full suite not run; one stress check of `mistral5_sdsa_parity` is slightly over its limit (3.07e-2, limit 3.0e-2) |
+| [`nemo-v011`](https://github.com/endursa/Basalt-Ada-Pinned/tree/nemo-v011) | v0.11.0-ada.3 | current, in daily use; the CPU tests built for Mistral 5 and the converter tests passed, server tests: 2839 passed, 6 failed; one stress check of `mistral5_sdsa_parity` is slightly over its limit (3.07e-2, limit 3.0e-2) |
 | [`ada-expert-placement-v010`](https://github.com/endursa/Basalt-Ada-Pinned/tree/ada-expert-placement-v010) | v0.10.0-ada.2 | previous; CPU tests: 180 passed, 1 skipped |
 | [`ada-expert-placement`](https://github.com/endursa/Basalt-Ada-Pinned/tree/ada-expert-placement) | v0.9.0-ada.2 | older; without the sparse down projection |
 
@@ -115,7 +118,7 @@ uv tool run --from huggingface-hub hf download jesdga/Mistral-5-Nano-Basalt Mist
 bin/basalt serve --model models/Mistral-5-Nano-Preview-MXFP4.basalt --alias nano --max-context 65536 --pin-cap-gib 42
 ```
 
-On 64 GB RAM, set `BASALT_TIER_BOUNCE=8` in the environment first (`set BASALT_TIER_BOUNCE=8` in the Windows command prompt).
+On 64 GB RAM, set `BASALT_TIER_BOUNCE=8` in the environment first (`set BASALT_TIER_BOUNCE=8` in the Windows command prompt). If the start log does not show `RAM 512, file 0` in its `expert homes` line, too little RAM was free for the fast placement: close other programs or add `--ram-reserve-mib 1024` (default 2048), which lets the start plan with 1 GiB more but also makes the server react to short RAM later.
 
 The console logs `loaded` when the weights are ready (`http://127.0.0.1:8080/health`). The server speaks the OpenAI API
 at `http://127.0.0.1:8080/v1` and the Anthropic API at `/v1/messages`; its reference is at `/docs`. See
