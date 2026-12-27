@@ -1,6 +1,6 @@
 # Basalt-Ada-Pinned
 
-**Basalt-Ada-Pinned** is a fork of [Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada), the NVIDIA Ada Lovelace (`sm_89`) fork of [Basalt](https://github.com/jesdga95/basalt). It is tuned for **Mistral 5 Nano (95B-A7B, MXFP4 pack) on Windows** with one 24 GB RTX 40-series card and 64 GB RAM: with `--pin-cap-gib`, (almost) all experts in system RAM are page-locked, which brings decode back to full speed. The current branch, `nemo-v011`, is based on Basalt-Ada v0.11.0-ada.3. All other models and features are unchanged from Basalt-Ada (Qwen, DeepSeek, Gemma, GLM and more, on Linux and Windows x64; OpenAI and Anthropic APIs). The changes below are offered upstream ([KurrynDev13/Basalt-Ada#115](https://github.com/KurrynDev13/Basalt-Ada/issues/115)).
+**Basalt-Ada-Pinned** is a fork of [Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada), the NVIDIA Ada Lovelace (`sm_89`) fork of [Basalt](https://github.com/jesdga95/basalt). It is tuned for **Mistral 5 Nano (95B-A7B, MXFP4 pack) on Windows** with one 24 GB RTX 40-series card and 64 GB RAM: with `--pin-cap-gib`, (almost) all experts in system RAM are page-locked, which brings decode back to full speed. The current branch, `nemo-v011`, is based on Basalt-Ada v0.11.0-ada.4. All other models and features are unchanged from Basalt-Ada (Qwen, DeepSeek, Gemma, GLM and more, on Linux and Windows x64; OpenAI and Anthropic APIs). The changes below are offered upstream ([KurrynDev13/Basalt-Ada#115](https://github.com/KurrynDev13/Basalt-Ada/issues/115)).
 
 <p align="center"><img src="docs/img/frontend.gif" alt="The Basalt-Ada web UI while a reply streams" width="720"></p>
 
@@ -40,11 +40,11 @@ Same machine, NemoChonk Nano 95B-A7B (a Mistral 5 Nano pack), 256K context, `--s
 
 The step from v0.10 to v0.11 includes Basalt-Ada's own v0.11 work; only the last row's gain comes from this fork's switch alone.
 
-The table was measured on the v0.11.0-ada.1 base. The v0.11.0-ada.3 base ran at the same speed within the run-to-run spread (4 alternating starts per build, both with `BASALT_TIER_BOUNCE=8` and `--ram-reserve-mib 1024`): 227.2 against 231.8 tok/s for code, 184.7 against 186.6 for prose, 9,006 against 8,971 for a 242k-token prompt.
+The table was measured on the v0.11.0-ada.1 base. The v0.11.0-ada.3 base ran at the same speed within the run-to-run spread (4 alternating starts per build, both with `BASALT_TIER_BOUNCE=8` and `--ram-reserve-mib 1024`): 227.2 against 231.8 tok/s for code, 184.7 against 186.6 for prose, 9,006 against 8,971 for a 242k-token prompt. The v0.11.0-ada.4 base, measured the same way against the ada.3 base, kept the decode speed (233.0 against 231.5 tok/s for code, 188.6 against 188.2 for prose), read a 242k-token prompt at 9,362 against 8,998 tok/s, and cut the wait for the first text of short prompts: 661 against 1,593 ms at about 400 tokens, 930 against 1,672 ms at 1,900, 1,792 against 1,843 ms at 4,000.
 
 **`BASALT_TIER_BOUNCE=N`** (environment variable, off by default): layers whose experts could not be page-locked otherwise keep the VRAM copies they got at the start. With `N` small page-locked buffers, their copies follow the experts in use, as in the pinned layers.
 
-A private set of 8 coding tasks and 4 calculation questions, 8 runs per build, solved 7.75 tasks on both branches and 3.75 (v0.11) against 4.00 (v0.10) questions on average; a run took 13.8 instead of 16.5 minutes. On the v0.11.0-ada.3 base it was 7.50 tasks and 4.00 questions, a difference within the spread.
+A private set of 8 coding tasks and 4 calculation questions, 8 runs per build, solved 7.75 tasks on both branches and 3.75 (v0.11) against 4.00 (v0.10) questions on average; a run took 13.8 instead of 16.5 minutes. On the v0.11.0-ada.3 base it was 7.50 tasks and 4.00 questions, on the v0.11.0-ada.4 base 7.50 and 3.94 (16 runs), differences within the spread.
 
 ### Faster decode with experts in RAM (from the v0.10 branch on)
 
@@ -74,7 +74,7 @@ A private set of 8 coding tasks and 4 calculation questions, 8 runs per build at
 
 | Branch | Base | State |
 |---|---|---|
-| [`nemo-v011`](https://github.com/endursa/Basalt-Ada-Pinned/tree/nemo-v011) | v0.11.0-ada.3 | current, in daily use; the CPU tests built for Mistral 5 and the converter tests passed, server tests: 2839 passed, 6 failed; one stress check of `mistral5_sdsa_parity` is slightly over its limit (3.07e-2, limit 3.0e-2) |
+| [`nemo-v011`](https://github.com/endursa/Basalt-Ada-Pinned/tree/nemo-v011) | v0.11.0-ada.4 | current, in daily use; the CPU tests built for Mistral 5 and the converter tests passed, server tests: 2854 passed, 6 failed; one stress check of `mistral5_sdsa_parity` is slightly over its limit (3.07e-2, limit 3.0e-2) |
 | [`ada-expert-placement-v010`](https://github.com/endursa/Basalt-Ada-Pinned/tree/ada-expert-placement-v010) | v0.10.0-ada.2 | previous; CPU tests: 180 passed, 1 skipped |
 | [`ada-expert-placement`](https://github.com/endursa/Basalt-Ada-Pinned/tree/ada-expert-placement) | v0.9.0-ada.2 | older; without the sparse down projection |
 
