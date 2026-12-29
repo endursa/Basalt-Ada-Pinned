@@ -11,9 +11,29 @@
 #include <numeric>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace basalt::core {
+
+/// The mark of the pack the counts belong to: its size, every layer's first expert's place and a sample of that expert's
+/// bytes, so another model of the same shape differs. `read(dst, n, off)` reads the pack; false when it fails.
+template <class Read>
+bool expert_heat_mark(uint64_t pack_bytes, const std::vector<std::pair<uint64_t, uint64_t>>& first, Read&& read, uint64_t& mark) {
+    mark = 14695981039346656037ull;
+    const auto mix = [&](const unsigned char* p, size_t n) {
+        for (size_t i = 0; i < n; ++i) mark = (mark ^ p[i]) * 1099511628211ull;
+    };
+    const auto mix64 = [&](uint64_t x) { mix(reinterpret_cast<const unsigned char*>(&x), sizeof x); };
+    mix64(pack_bytes);
+    unsigned char sample[4096];
+    for (const auto& [off, bytes] : first) {
+        const size_t n = (size_t) std::min<uint64_t>(bytes, sizeof sample);
+        if (!read(sample, n, off + (bytes - n) / 2)) return false;
+        mix64(off), mix64(bytes), mix(sample, n);
+    }
+    return true;
+}
 
 /// The file: "BHEAT1\0\0", layers and experts (uint32), a mark of the model (uint64), then layers x experts floats.
 class ExpertHeat {

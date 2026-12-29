@@ -577,9 +577,19 @@ void ExpertTier::open_heat() {
     const char* v = std::getenv("BASALT_TIER_HEAT");
     if (!v || !*v || n_layers_ <= 0 || n_expert_ <= 0 || s_.profile_layers > 0) return;
     heat_path_ = v;
-    uint64_t mark = 14695981039346656037ull;   // the experts' places in the file: another model or packing differs
-    for (int l = 0; l < n_layers_; ++l)
-        for (uint64_t x : {(uint64_t) blob_off_at(l, 0), (uint64_t) blob_bytes_at(l, 0)}) mark = (mark ^ x) * 1099511628211ull;
+    std::vector<std::pair<uint64_t, uint64_t>> first;
+    for (int l = 0; l < n_layers_; ++l) first.emplace_back((uint64_t) blob_off_at(l, 0), (uint64_t) blob_bytes_at(l, 0));
+    const int fd = platform::open_fd_utf8(s_.path);
+    uint64_t pack_bytes = 0, mark = 0;
+    const bool marked = fd >= 0 && platform::file_size(s_.path, pack_bytes) &&
+                        core::expert_heat_mark(pack_bytes, first, [&](void* dst, size_t n, uint64_t off) {
+                            return platform::pread_all(fd, dst, n, off);
+                        }, mark);
+    if (fd >= 0) platform::close_fd(fd);
+    if (!marked) {
+        basalt::log::warn(s_.area.c_str(), "expert use is not counted: cannot read the pack for its mark");
+        return;
+    }
     heat_.open(n_layers_, n_expert_, mark);
     std::string why;
     if (heat_.load(heat_path_, why)) {

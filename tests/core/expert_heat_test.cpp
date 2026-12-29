@@ -45,6 +45,30 @@ int main() {
     std::filesystem::resize_file(path, 30);
     CHECK(!a.load(path, why) && a.at(0, 2) == 3.f);                        // cut off
     std::filesystem::remove(path);
+    // the mark: another size, place or content differs, the same pack does not, a failed read gives none
+    {
+        std::vector<unsigned char> pack(40000, 7);
+        const auto mark = [&](const std::vector<unsigned char>& p, std::vector<std::pair<uint64_t, uint64_t>> first) {
+            uint64_t m = 0;
+            const bool ok = basalt::core::expert_heat_mark(p.size(), first, [&](void* dst, size_t n, uint64_t off) {
+                if (off + n > p.size()) return false;
+                std::memcpy(dst, p.data() + off, n);
+                return true;
+            }, m);
+            return ok ? m : 0;
+        };
+        const std::vector<std::pair<uint64_t, uint64_t>> at{{0, 10000}, {20000, 10000}, {30000, 100}};
+        const uint64_t m = mark(pack, at);
+        CHECK(m != 0 && m == mark(pack, at));
+        auto tuned = pack;
+        tuned[25000] = 8;                                                  // the same shape, other weights
+        CHECK(mark(tuned, at) != m);
+        auto longer = pack;
+        longer.push_back(0);
+        CHECK(mark(longer, at) != m);
+        CHECK(mark(pack, {{0, 10000}, {20001, 10000}, {30000, 100}}) != m);
+        CHECK(mark(pack, {{39999, 10000}}) == 0);
+    }
     std::printf("expert_heat_test: %d failed\n", g_fail);
     return g_fail ? 1 : 0;
 }
