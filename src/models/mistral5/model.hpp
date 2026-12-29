@@ -12,6 +12,7 @@
 #include "basalt/model/memory_plan.hpp"
 #include "basalt/spec/draft_ctx.hpp"
 #include "basalt/models/mistral5/kernels.hpp"
+#include "models/mistral5/embed_file.hpp"
 #include "models/mistral5/pack.hpp"
 #include "models/mistral5/tp_experts.hpp"
 #include "models/mistral5/tp_worker.hpp"
@@ -118,7 +119,9 @@ public:
     const std::vector<BlockWeights>& blocks(int rank = 0) const { return blocks_[rank]; }
     const MtpWeights* mtp(int rank = 0) const { return mtp_ ? &mtp_w_[rank] : nullptr; }
     const uint16_t* embedding() const { return embd_dev_; }
-    const uint16_t* embedding_host() const { return embd_host_; }   ///< null when the table is in VRAM
+    const uint16_t* embedding_host() const { return embd_host_; }   ///< null when the table is in VRAM or the file
+    /// The table left in the pack file (BASALT_MISTRAL5_EMBED_FILE; embedding() is null then), null otherwise.
+    EmbedFile* embed_file() const { return embed_file_.get(); }
     const Mx8& head(int rank = 0) const { return head_[rank]; }
     /// The MTP block's head: the rows of the draft vocabulary's tokens (draft_map: a row's token), else the whole head
     /// (draft_map null).
@@ -269,6 +272,7 @@ private:
     std::vector<void*> dev_[2];
     uint16_t* embd_host_ = nullptr;
     uint16_t* embd_dev_ = nullptr;
+    std::unique_ptr<EmbedFile> embed_file_;
     Mx8 head_[2];
     Mx8 dhead_[2];
     int32_t* dmap_[2] = {};

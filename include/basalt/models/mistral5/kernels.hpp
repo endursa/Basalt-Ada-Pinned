@@ -31,10 +31,15 @@ constexpr int kGdpMaxN = 4;          ///< its Householder steps a token at most
 
 // ---- the wide residual ------------------------------------------------------------------------------------------------
 
-/// streams[r][s] = bf16 table[tokens[r]] widened, for every stream s (the table may be mapped host memory).
+/// streams[r][s] = bf16 table[tokens[r]] widened, for every stream s (the table may be mapped host memory; null tokens: r).
 void embed_streams(const uint16_t* table, const int32_t* tokens, int rows, int width, float* streams, void* stream);
 /// out[r] = bf16 table[tokens[r]] widened.
 void embed_rows(const uint16_t* table, const int32_t* tokens, int rows, int width, float* out, void* stream);
+/// Rows of tokens the drafter picked: index[token] is its row, below `n_base` one of `base` (mapped host memory), else of
+/// `spare`; and the index's changes: `n` pairs of a token and its row less `first`.
+void embed_draft_rows(const uint16_t* base, const uint16_t* spare, int32_t n_base, const int32_t* index, const int32_t* tokens,
+                      int rows, int width, float* out, void* stream);
+void embed_index_put(int32_t* index, const int32_t* puts, int32_t first, int n, void* stream);
 /// streams[r][s] = x[r] for every stream s.
 void replicate_streams(const float* x, int rows, int width, float* streams, void* stream);
 /// A read of the streams through a norm: out[r] = rms(sum_s sigmoid(logit[s]) streams[r][s]) * norm, and with `out_q`

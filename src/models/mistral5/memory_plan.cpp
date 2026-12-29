@@ -368,6 +368,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
             d.moe(n);
         }
     }
+    size_t draft_ids = 0;
     if (mtp) {
         for (const char* k : {"enorm", "hnorm", "norm", "attn_norm", "ffn_norm", "eh_proj"}) d.add(std::string("mtp.") + k);
         d.sdsa("mtp.");
@@ -377,10 +378,12 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
         if (const std::string e = read_draft_ids(g.n_vocab, ids, path, note); !e.empty()) {
             p.why = "mistral5: " + e;
         } else {
+            draft_ids = ids.size();
             d.bytes += draft_head_bytes(g, ids.size());
         }
     }
-    if (const TensorRef* t = read.pack.find("token_embd")) p.host.pinned += t->bytes;
+    if (embed_from_file(mtp, draft_ids)) p.host.pinned += EmbedFile::host_bytes((int) g.n_embd, draft_ids, kDraftCtxRows);
+    else if (const TensorRef* t = read.pack.find("token_embd")) p.host.pinned += t->bytes;
     if (!d.missing.empty()) {
         p.reason = "mistral5: " + d.missing + " is missing";
         return;

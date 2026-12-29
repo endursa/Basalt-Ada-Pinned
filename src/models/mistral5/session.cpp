@@ -125,6 +125,7 @@ void lay_work(Work& w, const Geometry& g, int R, int64_t context, A&& a, bool ba
     w.attn_scr = a(attn_scratch_bytes(batch ? R : std::min(w.pass, kRows), g.n_head, g.top_k, context));   // windows only: a chunk's rows take sdsa_attend_rows
     w.top_scr = a(std::max<size_t>(idx_topk_scratch_bytes(batch ? R : w.pass, g.top_k, context), 256));
     w.io = (int32_t*) a((size_t) 2 * R * 4);
+    w.emb = !chunk && embed_file_asked() ? (uint16_t*) a((size_t) R * g.n_embd * 2) : nullptr;
     w.step_sync = chunk ? nullptr : a(kStepSyncBytes);   // batch_init zeroes it
 }
 
@@ -310,6 +311,7 @@ BatchScratch::~BatchScratch() {
     shared.graphs.clear();
     for (void* p : bufs) cudaFree(p);
     if (io_h) cudaFreeHost(io_h);
+    if (emb_h) cudaFreeHost(emb_h);
     if (dr.io_h) cudaFreeHost(dr.io_h);
     if (row_kv_h) cudaFreeHost(row_kv_h);
     if (gseg_h) cudaFreeHost(gseg_h);
@@ -349,6 +351,11 @@ bool batch_init(BatchScratch& b, const Geometry& g, int rows, int verify_rows, i
     if (cudaHostAlloc((void**) &b.io_h, (size_t) kStage * 2 * rows * 4, cudaHostAllocDefault) != cudaSuccess) {
         b.io_h = nullptr;
         err = "cannot pin the batch window's staging";
+        return false;
+    }
+    if (b.w.emb && cudaHostAlloc((void**) &b.emb_h, (size_t) (kStage + 1) * rows * g.n_embd * 2, cudaHostAllocDefault) != cudaSuccess) {
+        b.emb_h = nullptr;
+        err = "cannot pin the batch window's embedding rows";
         return false;
     }
     if (cudaHostAlloc((void**) &b.gseg_h, (size_t) kStage * bk::kWindowSegsMax * sizeof(GdpSeg), cudaHostAllocDefault) != cudaSuccess) {
@@ -458,6 +465,16 @@ bool Session::init(std::string& err) {
     pinned_.push_back(h);
     io_h_ = (int32_t*) h;
     pick_h_ = io_h_ + (size_t) kStage * 2 * w_.R;
+    if (m_.embed_file()) {
+        const size_t row = (size_t) g_.n_embd * 2;
+        if (cudaHostAlloc(&h, ((size_t) kStage * w_.R + 1) * row, cudaHostAllocDefault) != cudaSuccess) {
+            err = "cannot pin the embedding rows' staging";
+            return false;
+        }
+        pinned_.push_back(h);
+        emb_h_ = (uint16_t*) h;
+        ds_.emb_h = emb_h_ + (size_t) kStage * w_.R * g_.n_embd;
+    }
     if (m_.mtp()) {
         if (cudaHostAlloc(&h, 64 * 4 + (size_t) kMaxDrafts * bk::kLogprobStride * 4, cudaHostAllocDefault) != cudaSuccess) {
             err = "cannot pin the drafter's staging";

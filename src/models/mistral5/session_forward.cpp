@@ -35,7 +35,18 @@ void Session::stage(Work& w, const int32_t* tokens, int rows, int64_t pos0) {
         io[w.R + i] = (int32_t) (pos0 + i);
     }
     cudaMemcpyAsync(w.io, io, (size_t) 2 * w.R * 4, cudaMemcpyHostToDevice, stream_);
+    if (EmbedFile* f = m_.embed_file(); f && tokens) {
+        uint16_t* e = emb_h_ + (size_t) slot * w.R * g_.n_embd;
+        f->gather(tokens, rows, e);
+        cudaMemcpyAsync(w.emb, e, (size_t) rows * g_.n_embd * 2, cudaMemcpyHostToDevice, stream_);
+    }
     cudaEventRecord(stage_ev_[slot], stream_);
+}
+
+// A window's staged rows embedded into its streams: from the table, or from the rows stage() copied with the tokens.
+void Session::embed_window(const Work& w, int rows) {
+    const bool file = m_.embed_file() != nullptr;
+    embed_streams(file ? w.emb : m_.embedding(), file ? nullptr : w.io, rows, g_.n_embd, w.streams, stream_);
 }
 
 bool Session::check(std::string& err) {
@@ -68,7 +79,7 @@ bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, c
             if (it != graphs_.end()) {
                 ok = it->second.launch(stream_, err);
             } else if (direct_.insert(key).second || nocapture_.count(key) != 0) {   // a shape's first window runs direct, as does one whose graph found no device memory
-                embed_streams(m_.embedding(), w_.io, rows, g_.n_embd, w_.streams, stream_);
+                embed_window(w_, rows);
                 body(w_, rows, head, keys, true, -1, vhead);
             } else {
                 // Keep only the active keys bucket's captured graphs so dead past buckets never pin VRAM.
@@ -80,7 +91,7 @@ bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, c
                 ok = gr.begin(stream_, err);
                 if (ok) {
                     record(gr, stream_, [&] {
-                        embed_streams(m_.embedding(), w_.io, rows, g_.n_embd, w_.streams, stream_);
+                        embed_window(w_, rows);
                         body(w_, rows, head, keys, true, -1, vhead);
                     });
                     using Priority = core::CapturedGraph::Priority;
@@ -94,7 +105,7 @@ bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, c
                     (void) cudaStreamSynchronize(stream_);
                     evict_graphs();
                     nocapture_.insert(key);
-                    embed_streams(m_.embedding(), w_.io, rows, g_.n_embd, w_.streams, stream_);
+                    embed_window(w_, rows);
                     body(w_, rows, head, keys, true, -1, vhead);
                     ok = true;
                 }

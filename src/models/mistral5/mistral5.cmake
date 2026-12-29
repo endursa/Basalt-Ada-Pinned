@@ -14,7 +14,7 @@ add_library(model_mistral5 STATIC src/models/mistral5/adapter.cpp src/models/mis
   src/models/mistral5/session_tp2.cpp src/models/mistral5/session_tp2_draft.cpp
   src/models/mistral5/session_forward.cpp src/models/mistral5/session_mtp.cpp src/models/mistral5/session_batch.cpp src/models/mistral5/session_state.cpp
   src/models/mistral5/session_prompt.cpp src/models/mistral5/memory_plan.cpp
-  src/models/mistral5/vision.cpp)
+  src/models/mistral5/vision.cpp src/models/mistral5/embed_file.cpp)
 target_include_directories(model_mistral5 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
   PRIVATE ${_gpu_include_directories} ${CMAKE_CURRENT_SOURCE_DIR}/src/program/tokenizer)
 target_link_libraries(model_mistral5 PUBLIC model tokenizer spec engine_session mistral5_kernels expert_tier tiers session_core kernels
@@ -69,6 +69,14 @@ if(BUILD_TESTING)
   add_executable(mistral5_prompt_mark_test src/models/mistral5/prompt_mark_test.cpp)
   target_include_directories(mistral5_prompt_mark_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   basalt_cpu_test(NAME mistral5_prompt_mark_test COMMAND mistral5_prompt_mark_test)
+  add_executable(mistral5_embed_file_test src/models/mistral5/embed_file_test.cpp)
+  target_include_directories(mistral5_embed_file_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${_gpu_include_directories})
+  basalt_cpu_test(NAME mistral5_embed_file_test COMMAND mistral5_embed_file_test)
+  add_executable(mistral5_embed_file_parity src/models/mistral5/embed_file_parity.cpp)
+  target_link_libraries(mistral5_embed_file_parity PRIVATE model_mistral5)
+  basalt_gpu_test(NAME mistral5_embed_file_parity COMMAND mistral5_embed_file_parity)
+  set_tests_properties(mistral5_embed_file_parity PROPERTIES SKIP_RETURN_CODE 77)
   add_executable(mistral5_kv_ensure_test src/models/mistral5/kv_ensure_test.cpp)
   target_include_directories(mistral5_kv_ensure_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   basalt_cpu_test(NAME mistral5_kv_ensure_test COMMAND mistral5_kv_ensure_test)
