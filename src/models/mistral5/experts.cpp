@@ -492,15 +492,22 @@ std::unique_ptr<TierExperts> TierExperts::make(const Mistral5Model& m, core::Exp
         if (err.empty()) err = "mistral5: cannot write the expert tables";
         return nullptr;
     }
-    if (const char* v = std::getenv("BASALT_MISTRAL5_BUS"); v && std::atoi(v) >= 2 && tier.peers().empty() && tier.main_card_homes() == 0 &&
+    // d_ram is written once, so no RAM place may change hands later: a home leaving the card, a second card's move and a
+    // refill of an expert the RAM lacks (read_misses) all do that. With every expert in RAM and copies only, none happens.
+    const std::vector<int32_t>& places = tier.ram_table();
+    const bool all_in_ram = places.size() >= tab_n && std::none_of(places.begin(), places.end(), [](int32_t at) { return at < 0; });
+    if (const char* v = std::getenv("BASALT_MISTRAL5_BUS"); v && std::atoi(v) >= 2 && (!all_in_ram || tier.reads_open()))
+        basalt::log::info("basalt mistral5", "BASALT_MISTRAL5_BUS is off: it needs every expert in RAM");
+    else if (v && std::atoi(v) >= 2 && tier.peers().empty() && tier.main_card_homes() == 0 &&
                                                           g.n_expert <= 512) {
         std::vector<unsigned long long> at(tab_n, 0);
         int layers = 0;
         for (int l = 0; l < p.n_layers; ++l) {
             bool all = true;
             for (int e = 0; e < p.n_expert; ++e) {
-                if (tier.registered_expert(l, e)) at[(size_t) l * p.n_expert + e] = (unsigned long long) (uintptr_t) tier.host_blob(l, e);
-                else all = false;
+                const uint8_t* on_bus = tier.device_blob(l, e);
+                at[(size_t) l * p.n_expert + e] = (unsigned long long) (uintptr_t) on_bus;
+                all = all && on_bus != nullptr;
             }
             layers += all;
         }

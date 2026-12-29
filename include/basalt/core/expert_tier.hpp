@@ -423,6 +423,9 @@ public:
         return cuda_pinned(layer) && pinned(layer, e) &&
                (uint64_t) (ram_ptr(layer, e) - ram_[(size_t) layer]) + blob_bytes_at(layer, e) <= ram_pins_[(size_t) layer].registered_bytes;
     }
+    /// Where the main card reads a registered expert's RAM copy: the pin's own device address, which only a host VMM pin
+    /// shares with the CPU. Null when the copy is not registered or the driver maps it nowhere.
+    const uint8_t* device_blob(int layer, int e) const;
     bool reads_open() const { return reads_.is_open(); }
     bool peer_compact() const { return peer_compact_; }
     /// The first second card's share of a prompt chunk's experts; null without a second card.
