@@ -558,23 +558,31 @@ inline HostMemory commit_limited_memory(uint64_t avail_phys, uint64_t avail_comm
 /// --commit-check: what the Windows reading counts as commit left.  strict: the part of the commit limit free now.
 /// grow (the default): that, and what the page files can still grow by (a system-managed or min/max page file grows
 /// when the charge nears the limit, so a load that stops at the limit's present size stops short of what the OS gives).
-/// off: physical RAM only, the commit charge unread.  No effect off Windows.
+/// off: physical RAM only, the commit charge unread; an allocation Windows cannot commit still fails.  No effect off Windows.
 enum class CommitCheck : int { strict = 0, grow = 1, off = 2 };
 void set_commit_check(CommitCheck mode);
 CommitCheck commit_check();
 /// What the page files can grow by, for the start's log: "<n> GiB (<files>)", or why grow counts nothing.
 std::string commit_growth_note();
 
-/// One page file: its size now and its maximum, and the free space of its volume, in bytes.
+/// One page file: its size now and its maximum, and the free space of its volume, in bytes. Files of one `volume` (its
+/// letter; 0: unknown, a volume of its own) share that space.
 struct PageFileRoom {
     uint64_t size = 0, maximum = 0, disk_free = 0;
+    char volume = 0;
 };
 /// The commit an allocation can still get under grow: `avail_commit` and what each page file can grow by, up to its
 /// maximum and its volume's free space.
 inline uint64_t commit_growth_room(uint64_t avail_commit, const PageFileRoom* files, size_t n) {
     uint64_t room = avail_commit;
+    const auto same = [&](size_t a, size_t b) { return a == b || (files[a].volume != 0 && files[a].volume == files[b].volume); };
     for (size_t i = 0; i < n; ++i) {
-        const uint64_t grow = files[i].maximum > files[i].size ? files[i].maximum - files[i].size : 0;
+        bool counted = false;
+        for (size_t j = 0; j < i; ++j) counted = counted || same(i, j);
+        if (counted) continue;   // with the first file of its volume
+        uint64_t grow = 0;
+        for (size_t j = i; j < n; ++j)
+            if (same(i, j) && files[j].maximum > files[j].size) grow += files[j].maximum - files[j].size;
         room += grow < files[i].disk_free ? grow : files[i].disk_free;
     }
     return room;

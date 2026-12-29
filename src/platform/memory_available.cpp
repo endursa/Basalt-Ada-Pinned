@@ -60,6 +60,7 @@ bool page_file_rooms(std::vector<PageFileRoom>& out, std::string* names = nullpt
         const size_t len = e->name.buffer ? e->name.length / sizeof(wchar_t) : 0;
         if (len >= 6 && e->name.buffer[5] == L':') root[0] = e->name.buffer[4];
         ULARGE_INTEGER free_bytes{};
+        r.volume = root[0] >= L'a' && root[0] <= L'z' ? (char) (root[0] - L'a' + 'A') : (char) root[0];
         r.disk_free = GetDiskFreeSpaceExW(root, &free_bytes, nullptr, nullptr) ? free_bytes.QuadPart : 0;
         out.push_back(r);
         if (names) {

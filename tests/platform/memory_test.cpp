@@ -95,9 +95,11 @@ int ram_reserve_cases() {
     {
         const PageFileRoom fixed{gib(32), gib(32), gib(100)}, roomy{gib(7), gib(64), gib(100)}, full_disk{gib(7), gib(64), gib(5)};
         const PageFileRoom both[] = {roomy, full_disk};
+        // two files of one volume share its free space, one of another volume adds its own
+        const PageFileRoom shared[] = {{gib(4), gib(34), gib(40), 'C'}, {gib(1), gib(11), gib(20), 'D'}, {gib(4), gib(34), gib(40), 'C'}};
         const bool ok = commit_growth_room(gib(1), nullptr, 0) == gib(1) && commit_growth_room(gib(1), &fixed, 1) == gib(1) &&
                         commit_growth_room(gib(1), &roomy, 1) == gib(58) && commit_growth_room(gib(1), &full_disk, 1) == gib(6) &&
-                        commit_growth_room(0, both, 2) == gib(62);
+                        commit_growth_room(0, both, 2) == gib(62) && commit_growth_room(0, shared, 3) == gib(50);
         std::printf("commit growth room: page files to their maximum and the disk -> %s\n", ok ? "ok" : "WRONG");
         fail |= !ok;
     }
