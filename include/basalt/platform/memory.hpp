@@ -555,8 +555,8 @@ inline HostMemory commit_limited_memory(uint64_t avail_phys, uint64_t avail_comm
     return m;
 }
 
-/// --commit-check: what the Windows reading counts as commit left.  strict: the part of the commit limit free now.
-/// grow (the default): that, and what the page files can still grow by (a system-managed or min/max page file grows
+/// --commit-check: what the Windows reading counts as commit left.  strict (the default): the part of the commit limit
+/// free now.  grow: that, and what the page files can still grow by (a system-managed or min/max page file grows
 /// when the charge nears the limit, so a load that stops at the limit's present size stops short of what the OS gives).
 /// off: physical RAM only, the commit charge unread; an allocation Windows cannot commit still fails.  No effect off Windows.
 enum class CommitCheck : int { strict = 0, grow = 1, off = 2 };
@@ -564,6 +564,17 @@ void set_commit_check(CommitCheck mode);
 CommitCheck commit_check();
 /// What the page files can grow by, for the start's log: "<n> GiB (<files>)", or why grow counts nothing.
 std::string commit_growth_note();
+
+/// Extracts the uppercase ASCII drive letter from a Windows NT pagefile path ("\??\C:\pagefile.sys").
+/// Returns 0 for volume-GUID, device-object, or malformed paths so callers do not misattribute them to C:.
+inline char parse_pagefile_volume(const wchar_t* buf, size_t len) {
+    if (!buf || len < 6) return 0;
+    if (buf[0] != L'\\' || buf[1] != L'?' || buf[2] != L'?' || buf[3] != L'\\' || buf[5] != L':') return 0;
+    const wchar_t c = buf[4];
+    if (c >= L'A' && c <= L'Z') return (char) c;
+    if (c >= L'a' && c <= L'z') return (char) (c - L'a' + 'A');
+    return 0;
+}
 
 /// One page file: its size now and its maximum, and the free space of its volume, in bytes. Files of one `volume` (its
 /// letter; 0: unknown, a volume of its own) share that space.

@@ -102,6 +102,17 @@ int ram_reserve_cases() {
                         commit_growth_room(0, both, 2) == gib(62) && commit_growth_room(0, shared, 3) == gib(50);
         std::printf("commit growth room: page files to their maximum and the disk -> %s\n", ok ? "ok" : "WRONG");
         fail |= !ok;
+        const bool strict_def = commit_check() == CommitCheck::strict;
+        const bool vol_ok = parse_pagefile_volume(L"\\??\\C:\\pagefile.sys", 19) == 'C' &&
+                            parse_pagefile_volume(L"\\??\\d:\\pagefile.sys", 19) == 'D' &&
+                            parse_pagefile_volume(L"\\??\\Volume{1234-5678}\\pagefile.sys", 35) == 0 &&
+                            parse_pagefile_volume(L"\\Device\\HarddiskVolume1\\pagefile.sys", 36) == 0 &&
+                            parse_pagefile_volume(L"\\??\\1:\\pagefile.sys", 19) == 0 &&
+                            parse_pagefile_volume(L"\\??\\C", 5) == 0 &&
+                            parse_pagefile_volume(nullptr, 0) == 0;
+        std::printf("commit check default strict and NT pagefile volume parse -> %s\n",
+                    (strict_def && vol_ok) ? "ok" : "WRONG");
+        fail |= !(strict_def && vol_ok);
     }
     fail |= capped_commit_available(gib(4), gib(20)) != gib(4);
     for (const auto avail : {capped_commit_available(gib(8), 0), capped_commit_available(0, gib(8))}) {

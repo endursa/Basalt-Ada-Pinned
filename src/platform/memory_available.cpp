@@ -13,7 +13,7 @@ uint64_t less_cma(uint64_t avail, uint64_t cma_free, uint64_t cma_total) {
 }  // namespace
 
 namespace {
-std::atomic<int> g_commit_check{(int) CommitCheck::grow};
+std::atomic<int> g_commit_check{(int) CommitCheck::strict};
 }  // namespace
 
 void set_commit_check(CommitCheck mode) { g_commit_check = (int) mode; }
@@ -52,23 +52,24 @@ bool page_file_rooms(std::vector<PageFileRoom>& out, std::string* names = nullpt
     const uint64_t page = si.dwPageSize;
     for (size_t off = 0; off + sizeof(PageFileInfoEx) <= got;) {
         const auto* e = (const PageFileInfoEx*) (buf + off);
-        PageFileRoom r;
-        r.size = (uint64_t) e->total_size * page;
-        r.maximum = (uint64_t) e->maximum_size * page;
-        // the name reads "\??\C:\pagefile.sys": its volume is the letter before the colon
-        wchar_t root[] = L"C:\\";
         const size_t len = e->name.buffer ? e->name.length / sizeof(wchar_t) : 0;
-        if (len >= 6 && e->name.buffer[5] == L':') root[0] = e->name.buffer[4];
-        ULARGE_INTEGER free_bytes{};
-        r.volume = root[0] >= L'a' && root[0] <= L'z' ? (char) (root[0] - L'a' + 'A') : (char) root[0];
-        r.disk_free = GetDiskFreeSpaceExW(root, &free_bytes, nullptr, nullptr) ? free_bytes.QuadPart : 0;
-        out.push_back(r);
-        if (names) {
-            char one[160];
-            std::snprintf(one, sizeof one, "%s%c: %.1f of %.1f GiB, %.1f GiB free on disk", names->empty() ? "" : "; ",
-                          (char) root[0], (double) r.size / 1073741824.0, (double) r.maximum / 1073741824.0,
-                          (double) r.disk_free / 1073741824.0);
-            *names += one;
+        const char vol = parse_pagefile_volume(e->name.buffer, len);
+        if (vol != 0) {
+            PageFileRoom r;
+            r.size = (uint64_t) e->total_size * page;
+            r.maximum = (uint64_t) e->maximum_size * page;
+            r.volume = vol;
+            const wchar_t root[] = {(wchar_t) vol, L':', L'\\', L'\0'};
+            ULARGE_INTEGER free_bytes{};
+            r.disk_free = GetDiskFreeSpaceExW(root, &free_bytes, nullptr, nullptr) ? free_bytes.QuadPart : 0;
+            out.push_back(r);
+            if (names) {
+                char one[160];
+                std::snprintf(one, sizeof one, "%s%c: %.1f of %.1f GiB, %.1f GiB free on disk", names->empty() ? "" : "; ",
+                              vol, (double) r.size / 1073741824.0, (double) r.maximum / 1073741824.0,
+                              (double) r.disk_free / 1073741824.0);
+                *names += one;
+            }
         }
         if (e->next == 0) break;
         off += e->next;
