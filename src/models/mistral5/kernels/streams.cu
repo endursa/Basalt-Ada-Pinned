@@ -14,6 +14,8 @@
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
+#include <atomic>
+#include <cstdlib>
 #include <stdexcept>
 #include <string>
 
@@ -347,6 +349,32 @@ __global__ void __launch_bounds__(kThreads) step_split_kernel(const StepArgs a, 
         }
     }
 }
+
+// Each block of step_split_kernel spins for its row's kSplit siblings, so all kSplit * rows blocks must fit on the
+// device concurrently; otherwise fall back to step_rows_kernel. BASALT_MISTRAL5_STEP_SPLIT=0 forces the fallback.
+bool step_split_fits(int rows) {
+    static const bool enabled = [] {
+        const char* v = std::getenv("BASALT_MISTRAL5_STEP_SPLIT");
+        return !(v && *v == '0' && v[1] == '\0');
+    }();
+    if (!enabled || rows <= 0 || rows > kStepSyncRows) return false;
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess) return false;
+    static constexpr int kMaxDevs = 16;
+    static std::atomic<int> cap[kMaxDevs]{};
+    int max_grid = (dev >= 0 && dev < kMaxDevs) ? cap[dev].load(std::memory_order_relaxed) : 0;
+    if (max_grid == 0) {
+        int sm = 0, per_sm = 0;
+        if (cudaDeviceGetAttribute(&sm, cudaDevAttrMultiProcessorCount, dev) == cudaSuccess &&
+            cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, step_split_kernel, kThreads, 0) == cudaSuccess &&
+            sm > 0 && per_sm > 0)
+            max_grid = sm * per_sm;
+        else
+            max_grid = -1;
+        if (dev >= 0 && dev < kMaxDevs) cap[dev].store(max_grid, std::memory_order_relaxed);
+    }
+    return max_grid > 0 && kSplit * rows <= max_grid;
+}
 #endif
 
 // y = relu(cap tanh(x / cap))^2 and its q8_1 codes: a warp a block of 32 values
@@ -396,7 +424,7 @@ void stream_step(float* streams, const float* update, const float* update2, cons
         bk::launch_pdl(kernel, dim3(kSplit, (unsigned) rows), dim3(kThreads), 0, (cudaStream_t) stream, a);
     }
 #else
-    else if (!gdp && sync && rows <= kStepSyncRows)
+    else if (!gdp && sync && step_split_fits(rows))
         step_split_kernel<<<dim3(kSplit, (unsigned) rows), kThreads, 0, (cudaStream_t) stream>>>(a, static_cast<StepSync*>(sync));
     else
         bk::launch_pdl(step_rows_kernel<false>, dim3((unsigned) rows), dim3(kSplit * kThreads), 0, (cudaStream_t) stream, a);

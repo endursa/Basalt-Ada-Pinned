@@ -103,6 +103,26 @@ inline void test_residual(void (*expect)(bool, const char*)) {
                        host(o[1], (size_t) RB * WB) == host(o[3], (size_t) RB * WB) && host(qa, qn) == host(qc, qn);
         }
         expect(same, "stream_step: a row over several blocks is bitwise the row in one");
+        // Verify non-blocking stream usage after synchronized default-stream memset of step_sync.
+        cudaStream_t nb = nullptr;
+        cudaStreamCreateWithFlags(&nb, cudaStreamNonBlocking);
+        cudaMemset(sync, 0, kStepSyncBytes);
+        cudaStreamSynchronize(nullptr);
+        cudaMemcpyAsync(sa, sb.data(), sb.size() * sizeof(float), cudaMemcpyHostToDevice, nb);
+        cudaMemcpyAsync(sc, sb.data(), sb.size() * sizeof(float), cudaMemcpyHostToDevice, nb);
+        StreamRead na[2], nc[2];
+        na[0].logit = d_lg, na[0].norm = d_w, na[0].out = o[0];
+        na[1].logit = d_lg2, na[1].norm = d_w2, na[1].out = o[1], na[1].out_q = qa;
+        nc[0] = na[0], nc[0].out = o[2];
+        nc[1] = na[1], nc[1].out = o[3], nc[1].out_q = qc;
+        stream_step(sa, dub, du2, d_wl, d_rl, mf, na, 2, eps, 4, WB, nb);
+        stream_step(sc, dub, du2, d_wl, d_rl, mf, nc, 2, eps, 4, WB, nb, sync);
+        cudaStreamSynchronize(nb);
+        cudaStreamDestroy(nb);
+        expect(host(sa, (size_t) 4 * kStreams * WB) == host(sc, (size_t) 4 * kStreams * WB) &&
+                   host(o[0], (size_t) 4 * WB) == host(o[2], (size_t) 4 * WB) &&
+                   host(o[1], (size_t) 4 * WB) == host(o[3], (size_t) 4 * WB),
+               "stream_step: split scratch matches on non-blocking stream");
         StreamRead rb[2];
         rb[0].logit = d_lg, rb[0].norm = d_w, rb[0].out = o[0];
         rb[1].logit = d_lg2, rb[1].norm = d_w2, rb[1].out = o[1], rb[1].out_q = qa;

@@ -337,11 +337,19 @@ bool batch_init(BatchScratch& b, const Geometry& g, int rows, int verify_rows, i
         err = "out of device memory for the sessions' shared scratch";
         return false;
     }
+    bool cleared_sync = false;
     for (const Work* w : {&b.solo, &b.draft.w, &b.w})
-        if (w->step_sync && cudaMemset(w->step_sync, 0, kStepSyncBytes) != cudaSuccess) {
-            err = "cannot clear the stream step's scratch";
-            return false;
+        if (w->step_sync) {
+            if (cudaMemset(w->step_sync, 0, kStepSyncBytes) != cudaSuccess) {
+                err = "cannot clear the stream step's scratch";
+                return false;
+            }
+            cleared_sync = true;
         }
+    if (cleared_sync && cudaStreamSynchronize(nullptr) != cudaSuccess) {
+        err = "cannot synchronize the stream step's scratch";
+        return false;
+    }
     if (rows <= 0) return true;
     for (cudaEvent_t& e : b.stage_ev)
         if (cudaEventCreateWithFlags(&e, cudaEventDisableTiming) != cudaSuccess) {
