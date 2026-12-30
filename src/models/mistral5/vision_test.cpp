@@ -100,9 +100,26 @@ int main() {
         const double part = (double) qfull / (double) full;
         const bool ok_q8 = qring < qfull && qring < ring && part > 0.53 && part < 0.54;
 
-        const bool ok_pin = full > ring && ok_ample && ok_leaf && ok_res && ok_q8;
-        std::printf("%s pin budget: full=%.2f MiB ring=%.2f MiB ample=%d tight_leaf=%d tight_res=%d q8=%d (%.2f, %.2f MiB)\n",
-                    ok_pin ? "ok" : "FAIL", full / 1048576.0, ring / 1048576.0, ok_ample, ok_leaf, ok_res, ok_q8,
+        // BASALT_MISTRAL5_VISION_STREAM=1 forces the streaming ring even when ample RAM is available.
+        const char* prev_stream = std::getenv("BASALT_MISTRAL5_VISION_STREAM");
+        const std::string saved_stream = prev_stream ? prev_stream : "";
+#if defined(_WIN32)
+        _putenv_s("BASALT_MISTRAL5_VISION_STREAM", "1");
+#else
+        setenv("BASALT_MISTRAL5_VISION_STREAM", "1", 1);
+#endif
+        const bool ok_stream = !ImageEncoder::can_pin_all(g, ample, 4 * kGiB) &&
+                               ImageEncoder::staged_bytes(g, ample, 4 * kGiB) == ring;
+#if defined(_WIN32)
+        _putenv_s("BASALT_MISTRAL5_VISION_STREAM", saved_stream.c_str());
+#else
+        if (prev_stream) setenv("BASALT_MISTRAL5_VISION_STREAM", saved_stream.c_str(), 1);
+        else unsetenv("BASALT_MISTRAL5_VISION_STREAM");
+#endif
+
+        const bool ok_pin = full > ring && ok_ample && ok_leaf && ok_res && ok_q8 && ok_stream;
+        std::printf("%s pin budget: full=%.2f MiB ring=%.2f MiB ample=%d tight_leaf=%d tight_res=%d q8=%d stream=%d (%.2f, %.2f MiB)\n",
+                    ok_pin ? "ok" : "FAIL", full / 1048576.0, ring / 1048576.0, ok_ample, ok_leaf, ok_res, ok_q8, ok_stream,
                     qfull / 1048576.0, qring / 1048576.0);
         fail += !ok_pin;
     }

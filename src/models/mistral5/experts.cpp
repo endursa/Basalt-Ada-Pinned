@@ -98,8 +98,12 @@ struct TierExperts::Impl {
     std::condition_variable nap_cv;
     mutable std::mutex err_mu;
     std::string error;
-    // the pool's share of decode, logged every kStatVisits layer visits: experts and bytes it read, its time, the wall
+    // the pool's share of decode, logged every kStatVisits layer visits when BASALT_MISTRAL5_STATS=1
     static constexpr uint64_t kStatVisits = 28 * 512;
+    bool stats_on = [] {
+        const char* v = std::getenv("BASALT_MISTRAL5_STATS");
+        return v && *v && *v != '0';
+    }();
     uint64_t st_visits = 0, st_rows = 0, st_experts = 0, st_bytes = 0;
     double st_pool_s = 0, st_run_s = 0;
     std::chrono::steady_clock::time_point st_t0{};
@@ -139,6 +143,10 @@ struct TierExperts::Impl {
     // On the doorbell's thread: the pool computes the layer's pairs off the card, each expert's rows in jobs of up to
     // cpu::MAXT, into the mapped rows of their pairs.
     void run(int layer, int rows, bool peer_only) {
+        if (!stats_on) {
+            run_layer(layer, rows, peer_only);
+            return;
+        }
         const auto t_run = std::chrono::steady_clock::now();
         if (st_visits == 0) st_t0 = t_run;
         run_layer(layer, rows, peer_only);
@@ -203,12 +211,14 @@ struct TierExperts::Impl {
         for (int r = 0; r < rows; ++r)
             if (quant[(size_t) r]) cpu::native_quant_act(f, x_m + (size_t) r * width, acts + (size_t) r * cpu::kNativeActBytes);
         if (nj > 0) {
-            const auto t_pool = std::chrono::steady_clock::now();
+            const auto t_pool = stats_on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
             tier->pool()->start_split_multi_native(f, jobs.data(), nj);
             tier->pool()->finish_split_multi_native();
-            st_pool_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - t_pool).count();
-            st_experts += (uint64_t) nj;
-            st_bytes += (uint64_t) nj * f.bytes;
+            if (stats_on) {
+                st_pool_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - t_pool).count();
+                st_experts += (uint64_t) nj;
+                st_bytes += (uint64_t) nj * f.bytes;
+            }
         }
         for (size_t c = 0; peer_on && c < ps.size(); ++c) {
             std::string err;
