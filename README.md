@@ -28,6 +28,19 @@ The pin cap does not change how much RAM is free: the experts sit in RAM either 
 
 On the v0.11 branch the same cap pins 41.4 GiB of 46.2 GiB of experts; 3 of the 29 layers stay pageable (see `BASALT_TIER_BOUNCE` below). That branch also bounds the given cap by the free VRAM the CUDA runtime reports instead of NVML's figure: NVML could read 0.9 GiB free instead of 15 GiB during the load, which cut the cap to about 8 GiB and nearly halved decode speed.
 
+**On Windows, always set `--pin-cap-gib` with the v0.11 branch.** Without it, the computed cap still follows NVML's figure, which reads too low once the card's expert arena is committed: on the machine above only 6.4 GiB of the experts were pinned in most starts, instead of 28.7 GiB with unmodified Basalt-Ada v0.11.0-ada.4, and decode was 27 % slower than unmodified (4 prompts, 2 starts per build). A value at or above the physical RAM is refused.
+
+### v0.11 branch against unmodified Basalt-Ada v0.11.0-ada.4
+
+Same machine and toolchain, NemoChonk Nano 95B-A7B (a Mistral 5 Nano pack), 256K context, `--spec 4 --ram-reserve-mib 512`. The fork ran with `--pin-cap-gib 42 --commit-check grow`, `BASALT_TIER_BOUNCE=8`, `BASALT_MISTRAL5_EMBED_FILE=1` and `BASALT_MISTRAL5_VISION_STREAM=1`, without `BASALT_MISTRAL5_BUS`:
+
+| Build | Decode (tok/s) | 10k-token prompt (tok/s) | 62k-token prompt (tok/s) | RAM free at the lowest point |
+|---|---|---|---|---|
+| v0.11.0-ada.4, unmodified | 129 | 4,823 | 9,485 | 5.2 GB |
+| **v0.11 branch** | **181 (+40 %)** | **6,603 (+37 %)** | **9,865 (+4 %)** | **6.4 GB** |
+
+Decode is the mean over 8 tasks at low and high reasoning effort, 4 alternating starts per build with 48 texts each (90 % range of the gain: +38 % to +43 %). The loss on 24,576 fixed tokens of 96 short texts was the same (difference -0.0005 nats per token, 90 % range -0.0015 to +0.0004), and with the expert placement frozen, the fork's token scores were identical to the unmodified build's.
+
 ### v0.11 branch: faster prompts and decode
 
 Same machine, NemoChonk Nano 95B-A7B (a Mistral 5 Nano pack), 256K context, `--spec 4 --pin-cap-gib 42 --vision dynamic`, `BASALT_MISTRAL5_BUS=4` and `BASALT_MISTRAL5_VISION_STREAM=1` in every row:
@@ -66,10 +79,10 @@ A private set of 8 coding tasks and 4 calculation questions, 8 runs per build at
 - **`BASALT_MISTRAL5_VISION_STREAM=1` (v0.11 branch):** the image encoder keeps two layers in page-locked RAM (0.27 GiB instead of 3.1 GiB) and reads the others from the pack per picture, so `--vision dynamic` does not push experts out of a 64 GB machine's RAM. Without it, the encoder streams only when RAM is already short before the experts load.
 - **`BASALT_MISTRAL5_EMBED_FILE=1` (v0.11 branch, off by default):** the token embedding table (1.5 GiB) stays in the pack file instead of page-locked RAM; only 0.23 GiB stay pinned, for the drafter's rows and the staging. Measured on the machine above with `--ram-reserve-mib 512`, 2 alternating starts per setting: 1.2 - 1.4 GiB more RAM free at the lowest point, decode at 99 % and reading a 242k-token prompt at 100 % of the speed without it, and the same loss on 14,336 fixed tokens (difference -0.00003 nats per token). With only 52 GiB free before the start, it kept all experts in RAM and wrote code at 217 - 231 tok/s; without it, 103 experts per layer moved to the card and the speed fell to 123 - 125 tok/s. It has no effect with tensor parallelism or `--draft-vocab none`.
 - **`BASALT_TIER_HEAT=FILE` (v0.11 branch, experimental, off by default):** keeps count of the experts in use across runs, so the next start fills its VRAM copies with the most used ones. Which experts sit on the card can change the output slightly.
-- **CPU pool log (from the v0.10 branch on):** a regular log line with the experts per layer visit, the pool's read rate and its share of the decode time.
+- **CPU pool log (from the v0.10 branch on):** a regular log line with the experts per layer visit, the pool's read rate and its share of the decode time. The v0.11 branch writes it only with `BASALT_MISTRAL5_STATS=1` in the environment (off by default).
 - **Start-up logs** for the expert placement, pinned against pageable RAM, the tier plan and VRAM along the start.
 - **No `--vram-reserve-mib` workaround needed** for Mistral 5 Nano in copies-only mode: the KV cache and long prompts take their room by lending copies.
-- **Windows commit limit (from v0.10 on):** v0.10 counts the commit charge as available RAM, and Windows also charges VRAM to it, so a 95B model on 64 GB RAM needs about 80 GB of commit. With a small system-managed page file the load stops before Windows grows the file. `--commit-check grow` (the default in this fork, from the v0.10 branch on) counts what the page files can still grow by, up to their maximum and the disk's free space; `strict` is the v0.10 reading, `off` reads physical RAM only. v0.11 loads without it, but plans with the commit that is free at that moment: with 55 GB free here, unmodified v0.11.0-ada.1 kept 20 - 24 % of the experts on the card instead of 35 % with `grow`; with 62 GB free there was no difference. A fixed page file (e.g. 32 - 64 GB) also avoids the stop.
+- **Windows commit limit (from v0.10 on):** v0.10 counts the commit charge as available RAM, and Windows also charges VRAM to it, so a 95B model on 64 GB RAM needs about 80 GB of commit. With a small system-managed page file the load stops before Windows grows the file. `--commit-check grow` counts what the page files can still grow by, up to their maximum and the disk's free space; `strict` is the v0.10 reading, `off` reads physical RAM only. On the v0.11 branch `strict` is the default again, as in Basalt-Ada, so add `--commit-check grow` yourself; on the v0.10 branch `grow` is the default. v0.11 loads without it, but plans with the commit that is free at that moment: with 55 GB free here, unmodified v0.11.0-ada.1 kept 20 - 24 % of the experts on the card instead of 35 % with `grow`; with 62 GB free there was no difference. A fixed page file (e.g. 32 - 64 GB) also avoids the stop.
 
 ### Branches
 
@@ -116,7 +129,7 @@ it with the experts pinned:
 
 ```sh
 uv tool run --from huggingface-hub hf download jesdga/Mistral-5-Nano-Basalt Mistral-5-Nano-Preview-MXFP4.basalt --local-dir models
-bin/basalt serve --model models/Mistral-5-Nano-Preview-MXFP4.basalt --alias nano --max-context 65536 --pin-cap-gib 42
+bin/basalt serve --model models/Mistral-5-Nano-Preview-MXFP4.basalt --alias nano --max-context 65536 --pin-cap-gib 42 --commit-check grow
 ```
 
 On 64 GB RAM, set `BASALT_TIER_BOUNCE=8` in the environment first (`set BASALT_TIER_BOUNCE=8` in the Windows command prompt). If the start log does not show `RAM 512, file 0` in its `expert homes` line, too little RAM was free for the fast placement: close other programs or add `--ram-reserve-mib 1024` (default 2048), which lets the start plan with 1 GiB more but also makes the server react to short RAM later.
