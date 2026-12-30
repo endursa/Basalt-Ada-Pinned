@@ -614,11 +614,12 @@ void free_reclaimable(void* p, size_t bytes) noexcept;
 void release_free_heap();
 /// Trims the process working set on Windows (no-op elsewhere); called on explicit memory trim only.
 void trim_working_set();
-/// A mapped file view the guard gives back (drop_mapped_view) when a reading comes within 1 GiB of its floor, then
-/// reads again; see reclaim_due for when it gives back again.
+/// Registers a mapped file view the guard gives back (drop_mapped_view) when a reading comes within 1 GiB of its floor,
+/// then reads again; see reclaim_due for when it gives back again. Multiple views may be registered at once.
 /// Windows keeps a view's pages in the process once read and does not count them as available, where Linux counts
 /// them in MemAvailable; without this the guard would stop a request over pages the OS can reclaim.
-/// A null `base` withdraws the view; once that returns, the guard no longer touches it, so it can be unmapped.
+/// Passing `bytes == 0` with a non-null `base` withdraws only that view; a null `base` withdraws every registered view.
+/// Once withdrawal returns, the guard no longer touches that view, so it can be unmapped safely.
 void ram_guard_reclaim_view(const void* base, uint64_t bytes);
 
 /// Gives that view back now, whatever the reading: for an admission that needs more free RAM than the guard's lead

@@ -10,7 +10,8 @@
 namespace basalt::models::mistral5 {
 
 EmbedFile::~EmbedFile() {
-    if (table_) platform::ram_guard_reclaim_view(nullptr, 0);   // before the view is unmapped
+    if (table_) platform::ram_guard_reclaim_view(file_.data(), 0);   // before the view is unmapped
+    if (draft_done_) cudaEventDestroy(draft_done_);
     for (cudaEvent_t e : done_)
         if (e) cudaEventDestroy(e);
     for (void* p : host_) cudaFreeHost(p);
@@ -27,7 +28,8 @@ uint64_t EmbedFile::card_bytes(int64_t n_vocab, int width, int64_t spare) {
 
 void* EmbedFile::pin(uint64_t bytes, void** dev) {
     void* p = nullptr;
-    if (cudaHostAlloc(&p, (size_t) bytes, cudaHostAllocMapped) != cudaSuccess) {
+    const unsigned flags = dev ? cudaHostAllocMapped : cudaHostAllocDefault;
+    if (cudaHostAlloc(&p, (size_t) bytes, flags) != cudaSuccess) {
         (void) cudaGetLastError();
         return nullptr;
     }
@@ -125,9 +127,17 @@ bool EmbedFile::draft_init(const int32_t* ids, int64_t n, int64_t spare, const s
     }
     draft_dev_ = static_cast<uint16_t*>(dev);
     n_draft_ = n;
+    n_spare_ = spare;
+    draft_pending_.assign((size_t) spare, 0);
+    if (!draft_done_ && cudaEventCreateWithFlags(&draft_done_, cudaEventDisableTiming) != cudaSuccess) {
+        err = "cannot create the drafter's embedding event";
+        return false;
+    }
     ask_ahead(std::vector<int32_t>(ids, ids + n));
     gather(ids, (int) n, h);
     (void) platform::drop_mapped_view(file_.data(), file_.size(), 0, file_.size());   // read once: not this process's RAM any more
+    // Pages were dropped from the working set, so allow future prompts to batch-prefetch them again.
+    std::fill(asked_.begin(), asked_.end(), 0);
     std::vector<int32_t> index((size_t) n_vocab_, 0);
     for (int64_t i = 0; i < n; ++i) index[(size_t) ids[i]] = (int32_t) i;
     if (cudaMemcpy(index_, index.data(), index.size() * 4, cudaMemcpyHostToDevice) != cudaSuccess ||
@@ -139,12 +149,27 @@ bool EmbedFile::draft_init(const int32_t* ids, int64_t n, int64_t spare, const s
 }
 
 void EmbedFile::draft_put(const int32_t* tokens, int64_t at, int64_t k, cudaStream_t st) {
-    if (!index_) return;
+    if (!index_ || k <= 0) return;
+    if (at < 0 || at + k > n_spare_) throw std::runtime_error("mistral5: draft embedding spare row out of range");
+    // Wait before overwriting host-staged spare rows or index deltas that an earlier async draft_put may still be reading.
+    bool overlap = false;
+    for (int64_t i = at; i < at + k; ++i)
+        if (draft_pending_[(size_t) i]) {
+            overlap = true;
+            break;
+        }
+    if (overlap && draft_done_) {
+        if (cudaEventSynchronize(draft_done_) != cudaSuccess)
+            throw std::runtime_error("mistral5: the drafter's embedding sync failed");
+        std::fill(draft_pending_.begin(), draft_pending_.end(), 0);
+    }
     uint16_t* h = spare_h_ + (size_t) at * width_;   // staged at the rows' own offset, as the head rows' tokens are
     gather(tokens, (int) k, h);
     cudaMemcpyAsync(spare_ + (size_t) at * width_, h, (size_t) k * width_ * 2, cudaMemcpyHostToDevice, st);
     held_.put(tokens, at, k, puts_ + 4 * at);
     embed_index_put(index_, puts_dev_ + 4 * at, (int32_t) n_draft_, (int) (2 * k), st);
+    for (int64_t i = at; i < at + k; ++i) draft_pending_[(size_t) i] = 1;
+    if (draft_done_) cudaEventRecord(draft_done_, st);
 }
 
 void EmbedFile::draft_rows(const int32_t* tokens, int rows, float* out, cudaStream_t st) const {

@@ -683,23 +683,29 @@ void guard_judge(const HostMemory& hm, bool have_hm, uint64_t fallback_avail = 0
 #if defined(_WIN32)
 constexpr uint64_t kReclaimLead = 1ull << 30;       // how far above the floor the guard gives the view back
 constexpr uint64_t kReclaimChunk = 256ull << 20;    // bytes given back per lock hold
+struct ReclaimView {
+    const void* base = nullptr;
+    uint64_t bytes = 0;
+};
 std::mutex g_reclaim_mu;                            // held per chunk, so a withdrawn view is not touched afterwards
-const void* g_reclaim_base = nullptr;
-uint64_t g_reclaim_bytes = 0;
+std::vector<ReclaimView> g_reclaim_views;
 
-// Gives the registered view back in chunks, releasing the lock between them so a withdrawal waits for one chunk.
+// Gives every registered view back in chunks, releasing the lock between them so a withdrawal waits for one chunk.
 void reclaim_view_now() {
-    const void* base;
-    uint64_t bytes;
+    std::vector<ReclaimView> snap;
     {
         std::lock_guard<std::mutex> lock(g_reclaim_mu);
-        base = g_reclaim_base;
-        bytes = g_reclaim_bytes;
+        snap = g_reclaim_views;
     }
-    for (uint64_t off = 0; base != nullptr && off < bytes; off += kReclaimChunk) {
-        std::lock_guard<std::mutex> lock(g_reclaim_mu);
-        if (g_reclaim_base != base) return;
-        (void) drop_mapped_view(base, bytes, off, std::min(kReclaimChunk, bytes - off));
+    for (const ReclaimView& v : snap) {
+        for (uint64_t off = 0; v.base != nullptr && off < v.bytes; off += kReclaimChunk) {
+            std::lock_guard<std::mutex> lock(g_reclaim_mu);
+            const bool still = std::any_of(g_reclaim_views.begin(), g_reclaim_views.end(), [&](const ReclaimView& cur) {
+                return cur.base == v.base && cur.bytes == v.bytes;
+            });
+            if (!still) break;
+            (void) drop_mapped_view(v.base, v.bytes, off, std::min(kReclaimChunk, v.bytes - off));
+        }
     }
 }
 #endif
@@ -708,8 +714,19 @@ void reclaim_view_now() {
 void ram_guard_reclaim_view(const void* base, uint64_t bytes) {
 #if defined(_WIN32)
     std::lock_guard<std::mutex> lock(g_reclaim_mu);
-    g_reclaim_base = bytes > 0 ? base : nullptr;
-    g_reclaim_bytes = g_reclaim_base != nullptr ? bytes : 0;
+    if (base == nullptr) {
+        g_reclaim_views.clear();
+        return;
+    }
+    auto it = std::find_if(g_reclaim_views.begin(), g_reclaim_views.end(),
+                           [&](const ReclaimView& v) { return v.base == base; });
+    if (bytes == 0) {
+        if (it != g_reclaim_views.end()) g_reclaim_views.erase(it);
+    } else if (it != g_reclaim_views.end()) {
+        it->bytes = bytes;
+    } else {
+        g_reclaim_views.push_back({base, bytes});
+    }
 #else
     (void) base, (void) bytes;   // MemAvailable already counts a view's pages
 #endif
@@ -752,7 +769,7 @@ void start_ram_guard(uint64_t floor_bytes) {
                 bool have;
                 {
                     std::lock_guard<std::mutex> lock(g_reclaim_mu);
-                    have = g_reclaim_base != nullptr;
+                    have = !g_reclaim_views.empty();
                 }
                 if (have) {
                     if (!logged_reclaim) {

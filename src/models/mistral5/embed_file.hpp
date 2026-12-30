@@ -114,7 +114,7 @@ private:
 
     platform::MappedFile file_;
     const uint16_t* table_ = nullptr;
-    int64_t n_vocab_ = 0, n_draft_ = 0;
+    int64_t n_vocab_ = 0, n_draft_ = 0, n_spare_ = 0;
     int width_ = 0, max_rows_ = 0, next_ = 0;
     uint64_t pinned_ = 0;
     std::vector<void*> host_;
@@ -123,6 +123,8 @@ private:
     uint16_t *ring_ = nullptr, *ring_dev_ = nullptr;   // [kRings][kRingRows][width]
     int32_t* ids_ = nullptr;                           // [kRings][max_rows]
     cudaEvent_t done_[kRings] = {};
+    cudaEvent_t draft_done_ = nullptr;
+    std::vector<uint8_t> draft_pending_;   // spare slots written in spare_h_/puts_ since last draft_done_ sync
     uint16_t *draft_dev_ = nullptr, *spare_ = nullptr, *spare_h_ = nullptr;
     int32_t* index_ = nullptr;   // on the card [n_vocab]: a draft token's row
     SpareRows held_;

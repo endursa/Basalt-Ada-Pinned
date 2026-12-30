@@ -120,6 +120,19 @@ int run(const std::string& path) {
         got.insert(got.end(), h.begin(), h.end());
     }
     same(table, asked, 1, got, "the drafter's rows over 40 conversations");
+    // Back-to-back draft_put wraparounds without intermediate sync: host staging must wait for prior GPU reads.
+    for (int wrap = 0; wrap < 12; ++wrap) {
+        std::shuffle(others.begin(), others.end(), rng);
+        for (int at = 0; at < kSpare; at += 8) {
+            const int k = std::min(8, kSpare - at);
+            e.draft_put(others.data() + at, at, k, st);
+            std::copy(others.begin() + at, others.begin() + at + k, held.begin() + at);
+        }
+    }
+    if (cudaMemcpyAsync(io, held.data(), held.size() * 4, cudaMemcpyHostToDevice, st) != cudaSuccess)
+        return std::printf("a copy failed\n"), 1;
+    e.draft_rows(io, (int) held.size(), out, st);
+    same(table, held, 1, read(held.size()), "the drafter's rows after async wraparounds");
     for (void* p : card) cudaFree(p);
     cudaFree(out), cudaFree(io), cudaStreamDestroy(st);
     std::printf(fails ? "%d checks WRONG\n" : "all checks ok\n", fails);
