@@ -11,6 +11,7 @@
 #include "basalt/model/flag_table.hpp"
 #include "basalt/model/flags.hpp"
 #include "basalt/model/route_flags.hpp"
+#include "basalt/platform/memory.hpp"
 #include "basalt/program/flag_rules.hpp"
 #include "basalt/program/options.hpp"
 
@@ -283,7 +284,14 @@ std::optional<int> store_flag(const model::FlagRow& row, const model::FlagValue&
             basalt::log::error("basalt", "--pin-cap-gib needs a number of GiB > 0");
             return 2;
         }
-        o.pin_cap = (uint64_t) (gib * 1073741824.0);
+        const uint64_t cap = (uint64_t) (gib * 1073741824.0);
+        const uint64_t phys = basalt::platform::total_physical_memory();
+        if (phys > 0 && cap >= phys) {
+            basalt::log::error("basalt", "--pin-cap-gib %.2f exceeds or equals physical RAM (%.2f GiB)",
+                               gib, (double) phys / 1073741824.0);
+            return 2;
+        }
+        o.pin_cap = cap;
         break;
     }
     case Flag::resident_budget_gib: {

@@ -522,6 +522,13 @@ bool RamAllocation::allocate(uint64_t bytes, bool pin, bool huge, bool all_devic
                         cur_safe = std::min(cur_safe, vram_cap);
                         track.budget_known = true;
                         track.initial_budget = cur_safe;
+                        if (given && has_nvml) {
+                            basalt::log::info("basalt",
+                                              "--pin-cap-gib %.2f GiB overrides the NVML VidMm ceiling on %s; "
+                                              "pinning remains bounded by runtime free VRAM (%.2f GiB)",
+                                              (double) given / 1073741824.0, track_name().c_str(),
+                                              (double) min_cuda_vf / 1073741824.0);
+                        }
                     } else {
                         track.budget_known = true;
                         track.initial_budget = 0;
