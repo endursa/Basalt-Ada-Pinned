@@ -236,7 +236,7 @@ __global__ void __launch_bounds__(kRingThreads) moe_ring_kernel(const int32_t* _
             for (int i = 0; i < n; ++i) m += miss[i] >= 0;
             for (int i = n - 1, left = m / bus.every; i >= 0 && left > 0; --i) {
                 const int e = miss[i];
-                if (e < 0) continue;
+                if (e < 0 || e >= bus.n_expert) continue;
                 const unsigned long long at = bus.ram[e];
                 if (!at) continue;
                 bus.out[e] = at;
@@ -248,7 +248,7 @@ __global__ void __launch_bounds__(kRingThreads) moe_ring_kernel(const int32_t* _
     }
     for (int i = threadIdx.x; i < n; i += kRingThreads) {
         const int e = ids[i];
-        const bool own = e >= 0 && (taken[e >> 5] >> (e & 31) & 1u);
+        const bool own = bus.every > 0 && e >= 0 && e < bus.n_expert && (taken[e >> 5] >> (e & 31) & 1u);
         ids_m[i] = own || (has && e >= 0 && has[e]) ? -1 : e;   // the peer card's pairs and the card's own are not the host's
     }
     for (int r = 0; r < rows; ++r) {

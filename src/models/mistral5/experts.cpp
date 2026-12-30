@@ -502,25 +502,31 @@ std::unique_ptr<TierExperts> TierExperts::make(const Mistral5Model& m, core::Exp
                                                           g.n_expert <= 512) {
         std::vector<unsigned long long> at(tab_n, 0);
         int layers = 0;
+        size_t mapped_experts = 0;
         for (int l = 0; l < p.n_layers; ++l) {
             bool all = true;
             for (int e = 0; e < p.n_expert; ++e) {
                 const uint8_t* on_bus = tier.device_blob(l, e);
                 at[(size_t) l * p.n_expert + e] = (unsigned long long) (uintptr_t) on_bus;
-                all = all && on_bus != nullptr;
+                if (on_bus != nullptr) ++mapped_experts;
+                else all = false;
             }
             layers += all;
         }
-        if (cudaMalloc(&p.d_ram, tab_n * sizeof(unsigned long long)) != cudaSuccess ||
-            cudaMalloc(&p.d_own, tab_n * sizeof(unsigned long long)) != cudaSuccess ||
-            cudaMemcpy(p.d_ram, at.data(), tab_n * sizeof(unsigned long long), cudaMemcpyHostToDevice) != cudaSuccess) {
-            cudaGetLastError();
-            err = "mistral5: cannot set up the card's share of the RAM experts";
-            return nullptr;
+        if (mapped_experts == 0) {
+            basalt::log::info("basalt mistral5", "BASALT_MISTRAL5_BUS is off: no RAM expert is mapped for the card");
+        } else {
+            if (cudaMalloc(&p.d_ram, tab_n * sizeof(unsigned long long)) != cudaSuccess ||
+                cudaMalloc(&p.d_own, tab_n * sizeof(unsigned long long)) != cudaSuccess ||
+                cudaMemcpy(p.d_ram, at.data(), tab_n * sizeof(unsigned long long), cudaMemcpyHostToDevice) != cudaSuccess) {
+                cudaGetLastError();
+                err = "mistral5: cannot set up the card's share of the RAM experts";
+                return nullptr;
+            }
+            p.bus_every = std::atoi(v);
+            basalt::log::info("basalt mistral5", "the card reads one of %d distinct RAM experts of a layer visit over PCIe (%d of %d layers)",
+                              p.bus_every, layers, p.n_layers);
         }
-        p.bus_every = std::atoi(v);
-        basalt::log::info("basalt mistral5", "the card reads one of %d distinct RAM experts of a layer visit over PCIe (%d of %d layers)",
-                          p.bus_every, layers, p.n_layers);
     }
     // the hand-off stays up even with every expert on the card: SLEEP gives the card's copies back
     p.off = true;
@@ -588,8 +594,11 @@ void TierExperts::peer_send(int l, int rows, const float* x, const int32_t* ids,
 
 void TierExperts::ring(int l, int rows, const float* x, cudaStream_t stream) {
     Impl& p = *impl_;
-    const size_t base = (size_t) l * p.n_expert;
-    const BusShare bus{p.d_ram + base, p.d_own + base, p.n_expert, p.bus_every};
+    BusShare bus{};
+    if (p.bus_every > 0) {
+        const size_t base = (size_t) l * p.n_expert;
+        bus = {p.d_ram + base, p.d_own + base, p.n_expert, p.bus_every};
+    }
     moe_ring(choices(l, rows), rows, p.k, tab(l), x, p.width, l, p.x_dev, p.ids_dev, p.bell_dev, p.seq, stream, false,
              p.direct_on && l < p.pd->layers() ? p.pd->link(l).has : nullptr, p.bus_every > 0 ? &bus : nullptr);
 }

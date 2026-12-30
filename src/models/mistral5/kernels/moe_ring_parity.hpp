@@ -93,6 +93,57 @@ inline bool test_moe_ring() {
     ok &= cudaDeviceSynchronize() == cudaSuccess && ticket.load() == 65 && ring.load() == (1u | 3u << 8 | 4u << 16);
     ok &= std::equal(h->ids, h->ids + 4 * K, ids.data()) && std::equal(h->x, h->x + W, x.data());
     cudaFree(out), cudaFree(seq), cudaFree(tab), cudaFree(di), cudaFree(dx), cudaFreeHost(h);
+    // Regression for >512 experts with bus == nullptr (taken[] must not be indexed past 512) and BusShare selection.
+    {
+        Payload *bh = nullptr, *bd = nullptr;
+        if (cudaHostAlloc((void**) &bh, sizeof(Payload), cudaHostAllocMapped) != cudaSuccess ||
+            cudaHostGetDevicePointer((void**) &bd, bh, 0) != cudaSuccess)
+            throw std::runtime_error("moe_ring bus mapped buffer");
+        bh->bell = {};
+        std::atomic_ref<uint32_t> bring(bh->bell.ring), bdone(bh->bell.done);
+        auto* bx = dev(rnd(2 * W, -1, 1, 91));
+        auto* bseq = dev<uint32_t>({0});
+        // Case 1: expert ids >= 512 with bus == nullptr must not touch taken[e >> 5].
+        std::vector<unsigned long long> big_tab(640, 0);
+        big_tab[513] = 0x1000ULL;
+        auto* dbt = dev(big_tab);
+        std::vector<int32_t> big_ids(K, 513);
+        big_ids[0] = 600;
+        big_ids[1] = 639;
+        auto* dbi = dev(big_ids);
+        moe_ring(dbi, 1, K, dbt, bx, W, 1, bd->x, bd->ids, &bd->bell, bseq, nullptr);
+        ok &= cudaDeviceSynchronize() == cudaSuccess && bring.load() != 0;
+        ok &= bh->ids[0] == 600 && bh->ids[1] == 639 && bh->ids[2] == 513;
+        bring.store(0, std::memory_order_relaxed);
+        bdone.store(1, std::memory_order_release);
+        cudaFree(dbi), cudaFree(dbt);
+        // Case 2: BusShare selects m / every distinct off-card experts from the tail, skips unmapped ram[e]==0, masks duplicates.
+        constexpr int BNE = 64;
+        std::vector<unsigned long long> btab(BNE, 0), bram(BNE, 0);
+        btab[2] = 0x2000ULL;
+        bram[5] = 0x5000ULL;
+        bram[7] = 0x7000ULL;
+        bram[9] = 0x9000ULL;
+        bram[11] = 0ULL;   // unmapped -> must stay on host
+        bram[13] = 0xD000ULL;
+        auto* d_btab = dev(btab);
+        auto* d_bram = dev(bram);
+        auto* d_bown = zeros<unsigned long long>(BNE);
+        // 5 distinct off-card experts (5, 7, 9, 11, 13) + on-card (2) + duplicate (13, 9) => m = 5, m / 2 = 2 taken: 13 and 9.
+        std::vector<int32_t> bids = {2, 5, 7, 9, 11, 13, 13, 9, 2, 5};
+        auto* d_bids = dev(bids);
+        const BusShare bus{d_bram, d_bown, BNE, 2};
+        moe_ring(d_bids, 1, K, d_btab, bx, W, 2, bd->x, bd->ids, &bd->bell, bseq, nullptr, false, nullptr, &bus);
+        ok &= cudaDeviceSynchronize() == cudaSuccess && bring.load() != 0;
+        const auto hown = host(d_bown, BNE);
+        ok &= hown[2] == 0x2000ULL && hown[13] == 0xD000ULL && hown[9] == 0x9000ULL &&
+              hown[5] == 0ULL && hown[7] == 0ULL && hown[11] == 0ULL;
+        // Taken experts (9 and 13, including duplicates) must be masked to -1 for the host; others remain.
+        const std::vector<int32_t> want_ids = {2, 5, 7, -1, 11, -1, -1, -1, 2, 5};
+        ok &= std::equal(want_ids.begin(), want_ids.end(), bh->ids);
+        cudaFree(d_bids), cudaFree(d_bown), cudaFree(d_bram), cudaFree(d_btab);
+        cudaFree(bseq), cudaFree(bx), cudaFreeHost(bh);
+    }
     // moe_plan_q8: bit-identical to native_quantize_q8_1 + moe_plan across 1..32 rows (incl. duplicate & off-card ids).
     {
         constexpr int NE = 512, MR = 32, MP = MR * K;
