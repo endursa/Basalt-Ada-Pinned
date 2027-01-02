@@ -329,6 +329,28 @@ int main() {
                          (unsigned long long) s_tight_ring.host.expert_bytes, (unsigned long long) (experts * unit));
             ++failures;
         }
+        // Expert homes on the card reserve one spare place per layer (`unit`): verify the exact 1-byte ring/full boundary.
+        s.req.resident_budget = experts * unit - 1;
+        const uint64_t homes_exp = (uint64_t) (experts - 86) * unit;
+        const uint64_t homes_boundary = 2 * GiB + 4 * GiB + GiB + homes_exp + unit + vis_full;
+        basalt::model::MemoryPlan h_text, h_full, h_ring;
+        available = s.host_available = homes_boundary;
+        s.req.vision = false;
+        plan_memory(s, h_text);
+        s.req.vision = true;
+        plan_memory(s, h_full);
+        available = s.host_available = homes_boundary - 1;
+        plan_memory(s, h_ring);
+        if (!h_text.why.empty() || !h_full.why.empty() || !h_ring.why.empty() ||
+            h_full.host.expert_bytes != homes_exp || h_ring.host.expert_bytes != homes_exp ||
+            h_full.host.pinned != h_text.host.pinned + vis_full ||
+            h_ring.host.pinned != h_text.host.pinned + vis_ring) {
+            std::fprintf(stderr, "one-card homes vision boundary: full_delta=%llu ring_delta=%llu exp=%llu/%llu\n",
+                         (unsigned long long) (h_full.host.pinned - h_text.host.pinned),
+                         (unsigned long long) (h_ring.host.pinned - h_text.host.pinned),
+                         (unsigned long long) h_full.host.expert_bytes, (unsigned long long) h_ring.host.expert_bytes);
+            ++failures;
+        }
 
         available = 64 * GiB;
         basalt::model::MemoryAsk t;
