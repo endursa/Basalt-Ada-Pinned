@@ -60,31 +60,62 @@ inline __m256 cvt8(__m128i wi8, int half) {
     return _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(half ? _mm_srli_si128(wi8, 8) : wi8));
 }
 
-template <int NT>
-int active_groups(const float* const* ff, int n_groups, uint32_t* masks, int* active_cg, int* union_pop_out = nullptr,
-                  int* sum_pop_out = nullptr) {
-    const __m256 z = _mm256_setzero_ps();
-    int n_active = 0, u_pop = 0, s_pop = 0;
-    for (int cg = 0; cg < n_groups; ++cg) {
-        uint32_t mask = 0;
-        for (int t = 0; t < NT; ++t) {
-            const float* fp = ff[t] + cg * 32;
-            uint32_t tm = 0;
-            for (int q = 0; q < 4; ++q)
-                tm |= (uint32_t) _mm256_movemask_ps(_mm256_cmp_ps(_mm256_loadu_ps(fp + 8 * q), z, _CMP_NEQ_UQ)) << (8 * q);
-            mask |= tm;
-            if constexpr (NT > 1) s_pop += std::popcount(tm);
+inline void block1_64(const uint8_t* w, int n_embd, size_t group_bytes, size_t col_stride, const float* ff0,
+                      float* dst, int r_base, const uint32_t* masks, const int* active_cg, int n_active,
+                      __m128i values, __m128i m4b, __m256 z) {
+    const size_t ch_byte = (size_t) (r_base >> 6) * 32u;
+    alignas(32) float acc[64];
+    for (int v = 0; v < 8; ++v) _mm256_store_ps(acc + 8 * v, z);
+    constexpr int kPfAhead = 2;
+    const auto pf_group = [&](int idx) {
+        const uint8_t* pg = w + (size_t) active_cg[idx] * group_bytes;
+        _mm_prefetch((const char*) (pg + (size_t) r_base), _MM_HINT_T0);
+        const uint8_t* pcols = pg + (size_t) n_embd + ch_byte;
+        uint32_t pm = masks[idx];
+        while (pm) {
+            const int pj = std::countr_zero(pm);
+            pm &= pm - 1;
+            _mm_prefetch((const char*) (pcols + (size_t) pj * col_stride), _MM_HINT_T0);
         }
-        if (mask != 0) {
-            masks[n_active] = mask;
-            active_cg[n_active] = cg;
-            if constexpr (NT > 1) u_pop += std::popcount(mask);
-            ++n_active;
+    };
+    const int prime = n_active < kPfAhead ? n_active : kPfAhead;
+    for (int pi = 0; pi < prime; ++pi) pf_group(pi);
+    for (int ai = 0; ai < n_active; ++ai) {
+        if (ai + kPfAhead < n_active) pf_group(ai + kPfAhead);
+        const int cg = active_cg[ai];
+        uint32_t mask = masks[ai];
+        const uint8_t* g_ptr = w + (size_t) cg * group_bytes;
+        const uint8_t* cols = g_ptr + (size_t) n_embd + ch_byte;
+        __m256 g0 = z, g1 = z, g2 = z, g3 = z, g4 = z, g5 = z, g6 = z, g7 = z;
+        while (mask) {
+            const int j = std::countr_zero(mask);
+            mask &= mask - 1;
+            const uint8_t* cp = cols + (size_t) j * col_stride;
+            const __m256 a0 = _mm256_set1_ps(ff0[cg * 32 + j]);
+            const __m128i q0 = _mm_loadu_si128((const __m128i*) cp);
+            const __m128i q1 = _mm_loadu_si128((const __m128i*) (cp + 16));
+            const __m128i w0 = _mm_shuffle_epi8(values, _mm_and_si128(q0, m4b));
+            const __m128i w1 = _mm_shuffle_epi8(values, _mm_and_si128(q1, m4b));
+            const __m128i w2 = _mm_shuffle_epi8(values, _mm_and_si128(_mm_srli_epi16(q0, 4), m4b));
+            const __m128i w3 = _mm_shuffle_epi8(values, _mm_and_si128(_mm_srli_epi16(q1, 4), m4b));
+            g0 = _mm256_fmadd_ps(cvt8(w0, 0), a0, g0);
+            g1 = _mm256_fmadd_ps(cvt8(w0, 1), a0, g1);
+            g2 = _mm256_fmadd_ps(cvt8(w1, 0), a0, g2);
+            g3 = _mm256_fmadd_ps(cvt8(w1, 1), a0, g3);
+            g4 = _mm256_fmadd_ps(cvt8(w2, 0), a0, g4);
+            g5 = _mm256_fmadd_ps(cvt8(w2, 1), a0, g5);
+            g6 = _mm256_fmadd_ps(cvt8(w3, 0), a0, g6);
+            g7 = _mm256_fmadd_ps(cvt8(w3, 1), a0, g7);
         }
+        const uint8_t* sc = g_ptr + (size_t) r_base;
+        const auto fold1 = [&](int v, __m256 gv) {
+            const __m256 s = e8m0_half_8(sc + 8 * v);
+            _mm256_store_ps(acc + 8 * v, _mm256_fmadd_ps(gv, s, _mm256_load_ps(acc + 8 * v)));
+        };
+        fold1(0, g0); fold1(1, g1); fold1(2, g2); fold1(3, g3);
+        fold1(4, g4); fold1(5, g5); fold1(6, g6); fold1(7, g7);
     }
-    if (union_pop_out) *union_pop_out = u_pop;
-    if (sum_pop_out) *sum_pop_out = s_pop;
-    return n_active;
+    for (int v = 0; v < 8; ++v) _mm256_storeu_ps(dst + 8 * v, _mm256_load_ps(acc + 8 * v));
 }
 
 template <int NT, int RP>
@@ -101,19 +132,68 @@ void rows(const uint8_t* w, int n_embd, int n_ff, const float* const* ff, float*
 
     uint32_t masks[kMaxGroups];
     int active_cg[kMaxGroups];
-    int union_pop = 0, sum_pop = 0;
-    const int n_active = active_groups<NT>(ff, n_groups, masks, active_cg, &union_pop, &sum_pop);
-    // When tokens' active masks barely overlap, multi-token RP=16/32 runs 2-4 passes over the union of active
-    // columns (loading scales and unpacking nibbles 2-4x). Splitting into single-token RP=64 passes is bit-exact
-    // and avoids redundant weight passes while keeping batched execution when masks correlate.
-    if constexpr (NT > 1) {
-        constexpr int kPasses = 64 / RP;
-        if (kPasses * union_pop > (sum_pop * 3) / 2) {
-            for (int t = 0; t < NT; ++t) rows<1, 64>(w, n_embd, n_ff, ff + t, out + t, r0, r1);
+    int n_active = 0;
+    if constexpr (NT >= 3) {
+        // Precompute per-token masks once so low-overlap NT=3..4 batches can split per 64-row block, keeping each
+        // block's scales and shared weight columns hot in cache across tokens.
+        uint32_t t_masks[NT][kMaxGroups];
+        int t_cg[NT][kMaxGroups];
+        int t_na[NT] = {};
+        int union_pop = 0, sum_pop = 0;
+        for (int cg = 0; cg < n_groups; ++cg) {
+            uint32_t um = 0;
+            for (int t = 0; t < NT; ++t) {
+                const float* fp = ff[t] + cg * 32;
+                uint32_t tm = 0;
+                for (int q = 0; q < 4; ++q)
+                    tm |= (uint32_t) _mm256_movemask_ps(_mm256_cmp_ps(_mm256_loadu_ps(fp + 8 * q), z, _CMP_NEQ_UQ))
+                          << (8 * q);
+                if (tm != 0) {
+                    t_masks[t][t_na[t]] = tm;
+                    t_cg[t][t_na[t]] = cg;
+                    ++t_na[t];
+                    sum_pop += std::popcount(tm);
+                }
+                um |= tm;
+            }
+            if (um != 0) {
+                masks[n_active] = um;
+                active_cg[n_active] = cg;
+                union_pop += std::popcount(um);
+                ++n_active;
+            }
+        }
+        if (union_pop * 2 > sum_pop) {
+            for (int r_base = r0; r_base < r1; r_base += 64)
+                for (int t = 0; t < NT; ++t)
+                    block1_64(w, n_embd, group_bytes, col_stride, ff[t], out[t] + r_base, r_base,
+                              t_masks[t], t_cg[t], t_na[t], values, m4b, z);
+            return;
+        }
+    } else {
+        for (int cg = 0; cg < n_groups; ++cg) {
+            uint32_t mask = 0;
+            for (int t = 0; t < NT; ++t) {
+                const float* fp = ff[t] + cg * 32;
+                for (int q = 0; q < 4; ++q)
+                    mask |= (uint32_t) _mm256_movemask_ps(_mm256_cmp_ps(_mm256_loadu_ps(fp + 8 * q), z, _CMP_NEQ_UQ))
+                            << (8 * q);
+            }
+            if (mask != 0) {
+                masks[n_active] = mask;
+                active_cg[n_active] = cg;
+                ++n_active;
+            }
+        }
+        if constexpr (NT == 1) {
+            for (int r_base = r0; r_base < r1; r_base += 64)
+                block1_64(w, n_embd, group_bytes, col_stride, ff[0], out[0] + r_base, r_base,
+                          masks, active_cg, n_active, values, m4b, z);
             return;
         }
     }
 
+    if constexpr (NT >= 2) {
     constexpr int kPfAhead = 2;
     for (int r_base = r0; r_base < r1; r_base += 64) {
         const size_t ch_byte = (size_t) (r_base >> 6) * 32u;
@@ -152,24 +232,7 @@ void rows(const uint8_t* w, int n_embd, int n_ff, const float* const* ff, float*
                     mask &= mask - 1;
                     const uint8_t* cp = cols + (size_t) j * col_stride;
                     const int col = cg * 32 + j;
-                    if constexpr (RP == 64) {
-                        static_assert(NT == 1 && V == 8);
-                        const __m256 a0 = _mm256_set1_ps(ff[0][col]);
-                        const __m128i q0 = _mm_loadu_si128((const __m128i*) cp);
-                        const __m128i q1 = _mm_loadu_si128((const __m128i*) (cp + 16));
-                        const __m128i w0 = _mm_shuffle_epi8(values, _mm_and_si128(q0, m4b));
-                        const __m128i w1 = _mm_shuffle_epi8(values, _mm_and_si128(q1, m4b));
-                        const __m128i w2 = _mm_shuffle_epi8(values, _mm_and_si128(_mm_srli_epi16(q0, 4), m4b));
-                        const __m128i w3 = _mm_shuffle_epi8(values, _mm_and_si128(_mm_srli_epi16(q1, 4), m4b));
-                        g0 = _mm256_fmadd_ps(cvt8(w0, 0), a0, g0);
-                        g1 = _mm256_fmadd_ps(cvt8(w0, 1), a0, g1);
-                        g2 = _mm256_fmadd_ps(cvt8(w1, 0), a0, g2);
-                        g3 = _mm256_fmadd_ps(cvt8(w1, 1), a0, g3);
-                        g4 = _mm256_fmadd_ps(cvt8(w2, 0), a0, g4);
-                        g5 = _mm256_fmadd_ps(cvt8(w2, 1), a0, g5);
-                        g6 = _mm256_fmadd_ps(cvt8(w3, 0), a0, g6);
-                        g7 = _mm256_fmadd_ps(cvt8(w3, 1), a0, g7);
-                    } else if constexpr (RP == 32) {
+                    if constexpr (RP == 32) {
                         static_assert(NT == 2 && V == 4);
                         const float f0 = ff[0][col], f1 = ff[1][col];
                         const __m128i q0 = _mm_loadu_si128((const __m128i*) (cp + b0));
@@ -213,14 +276,7 @@ void rows(const uint8_t* w, int n_embd, int n_ff, const float* const* ff, float*
                     }
                 }
                 const uint8_t* sc = g_ptr + (size_t) r_base + (size_t) p;
-                if constexpr (RP == 64) {
-                    const auto fold1 = [&](int v, __m256 gv) {
-                        const __m256 s = e8m0_half_8(sc + 8 * v);
-                        _mm256_store_ps(acc[0] + 8 * v, _mm256_fmadd_ps(gv, s, _mm256_load_ps(acc[0] + 8 * v)));
-                    };
-                    fold1(0, g0); fold1(1, g1); fold1(2, g2); fold1(3, g3);
-                    fold1(4, g4); fold1(5, g5); fold1(6, g6); fold1(7, g7);
-                } else if constexpr (RP == 32) {
+                if constexpr (RP == 32) {
                     const auto fold2 = [&](int v, __m256 gv0, __m256 gv1) {
                         const __m256 s = e8m0_half_8(sc + 8 * v);
                         _mm256_store_ps(acc[0] + 8 * v, _mm256_fmadd_ps(gv0, s, _mm256_load_ps(acc[0] + 8 * v)));
@@ -245,6 +301,7 @@ void rows(const uint8_t* w, int n_embd, int n_ff, const float* const* ff, float*
                 for (int v = 0; v < V; ++v) _mm256_storeu_ps(dst + 8 * v, _mm256_load_ps(acc[t] + 8 * v));
             }
         }
+    }
     }
 }
 }  // namespace
