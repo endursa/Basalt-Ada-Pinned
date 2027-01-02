@@ -254,9 +254,21 @@ int main(int argc, char** argv) {
         const bool ok_res = !ImageEncoder::can_pin_all(g, tight_res, 4 * kGiB) &&
                             ImageEncoder::staged_bytes(g, tight_res, 4 * kGiB) == ring;
 
-        const bool ok_pin = full > ring && ok_ample && ok_leaf && ok_res;
-        std::printf("%s pin budget: full=%.2f MiB ring=%.2f MiB ample=%d tight_leaf=%d tight_res=%d\n",
-                    ok_pin ? "ok" : "FAIL", full / 1048576.0, ring / 1048576.0, ok_ample, ok_leaf, ok_res);
+        basalt::platform::HostMemory with_experts;
+        with_experts.host_available = with_experts.host_pinnable = 52 * kGiB;
+        with_experts.cgroup_available = with_experts.cgroup_limit = 52 * kGiB;
+        with_experts.available = with_experts.pinnable = 52 * kGiB;
+        const uint64_t expert_ram = 44 * kGiB;
+        const uint64_t exact_reserved = 50 * kGiB - (full + 4 * kGiB);
+        const bool ok_reserved = !ImageEncoder::can_pin_all(g, with_experts, 2 * kGiB, expert_ram) &&
+                                 ImageEncoder::staged_bytes(g, with_experts, 2 * kGiB, expert_ram) == ring &&
+                                 ImageEncoder::can_pin_all(g, with_experts, 2 * kGiB, exact_reserved) &&
+                                 !ImageEncoder::can_pin_all(g, with_experts, 2 * kGiB, exact_reserved + 1) &&
+                                 !ImageEncoder::can_pin_all(g, with_experts, 2 * kGiB, 64 * kGiB);
+
+        const bool ok_pin = full > ring && ok_ample && ok_leaf && ok_res && ok_reserved;
+        std::printf("%s pin budget: full=%.2f MiB ring=%.2f MiB ample=%d tight_leaf=%d tight_res=%d reserved=%d\n",
+                    ok_pin ? "ok" : "FAIL", full / 1048576.0, ring / 1048576.0, ok_ample, ok_leaf, ok_res, ok_reserved);
         fail += !ok_pin;
     }
     // the temporary device region sized from a picture's cells, for the Mistral 5 Nano vision geometry

@@ -406,13 +406,7 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
         if (el.blob_bytes != (uint64_t) g.n_ff_exp * (g.n_latent / 32) * 17 + (uint64_t) g.n_latent * (g.n_ff_exp / 32) * 17)
             return fail("experts.layout: a blob is not an MXFP4 [up | down] expert of the geometry");
 
-    // [vision] the encoder's weights in page-locked RAM; an encode borrows its buffers from the expert tier's slots
-    if (req.vision) {
-        if (!g.vision) return fail("--vision: the pack has no image encoder");
-        if (!vis_.stage(pack_, fd_, err, platform::ram_reserve())) return fail("vision: " + err);
-        basalt::log::info("basalt mistral5", "image encoder: %.2f GiB staged in %s RAM, a picture takes %.2f GiB of the card "
-                          "while it is read", (double) vis_.weights_bytes() / (double) kGiB, vis_.weights_pinned() ? "page-locked" : "pageable", (double) ImageEncoder::region_bytes(g) / (double) kGiB);
-    }
+    if (req.vision && !g.vision) return fail("--vision: the pack has no image encoder");
 
     if (adapters() != nullptr && (!bank_.upload(err) || !bank_.holds(0, (int64_t) g.blocks.size(), true, err))) return fail(err);
 
@@ -459,7 +453,19 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
         if (!vhead_scr_) return fail("the verify head's 2-bit copy: " + std::to_string(pb >> 20) + " MiB");
         basalt::log::info("basalt mistral5", "verify head: a 2-bit copy of its %lld rows, %.0f MiB", (long long) V, (double) pb / (double) kMiB);
     }
+    // Reserve the encoder's minimum streaming ring before sizing the expert tier so experts take priority over full
+    // vision pre-pinning, then stage the encoder using the RAM left after the tier.
+    const uint64_t vis_ring = req.vision ? ImageEncoder::staged_bytes_ring(g) : 0;
+    reads.planned_ram_bytes += vis_ring;
     if (!open_tier(req, sz, reads, err)) return fail(err);
+    reads.planned_ram_bytes = reads.planned_ram_bytes > vis_ring ? reads.planned_ram_bytes - vis_ring : 0;
+    if (req.vision) {
+        if (!vis_.stage(pack_, fd_, err, platform::ram_reserve(), nullptr, reads.planned_ram_bytes))
+            return fail("vision: " + err);
+        tier_ram_room_ -= std::min(tier_ram_room_, vis_.weights_bytes());
+        basalt::log::info("basalt mistral5", "image encoder: %.2f GiB staged in %s RAM, a picture takes %.2f GiB of the card "
+                          "while it is read", (double) vis_.weights_bytes() / (double) kGiB, vis_.weights_pinned() ? "page-locked" : "pageable", (double) ImageEncoder::region_bytes(g) / (double) kGiB);
+    }
     uint64_t on_card = 0;
     for (const core::ExpertTier::CardSlots& c : tier_->slots_by_card()) on_card += c.bytes;
     const int layers = (int) pack_.experts.size();

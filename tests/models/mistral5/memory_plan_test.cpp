@@ -291,9 +291,46 @@ int main() {
             ++failures;
         }
     }
-    // Tensor mode stages the image encoder in host memory before fitting the expert store.
+    // One-card and tensor modes size the image encoder against host RAM left after the expert tier.
     {
         using namespace basalt::models::mistral5;
+        Pack pack;
+        std::string err;
+        open_pack("vision", pack, err);
+        const uint64_t vis_full = ImageEncoder::staged_bytes_full(pack.geo);
+        const uint64_t vis_ring = ImageEncoder::staged_bytes_ring(pack.geo);
+
+        basalt::model::MemoryAsk s;
+        s.req.paths = {"vision"};
+        s.req.vram_reserve_given = true;
+        s.req.vram_reserve_mib = 512;
+        s.req.reproducible = true;
+        s.cards = {{0, 0, 14 * GiB, 16 * GiB}};
+        s.context = 32768;
+        s.kv = "fp8";
+        available = s.host_available = 64 * GiB;
+        basalt::model::MemoryPlan s_text, s_full, s_tight_text, s_tight_ring;
+        plan_memory(s, s_text);
+        s.req.vision = true;
+        plan_memory(s, s_full);
+        // With 50 GiB available and ~44.6 GiB of RAM experts, the expert tier still keeps every expert in RAM and the
+        // image encoder falls back to the 2-layer streaming ring instead of competing with experts for RAM.
+        available = s.host_available = 50 * GiB;
+        s.req.vision = false;
+        plan_memory(s, s_tight_text);
+        s.req.vision = true;
+        plan_memory(s, s_tight_ring);
+        if (!s_text.why.empty() || !s_full.why.empty() || !s_tight_text.why.empty() || !s_tight_ring.why.empty() ||
+            s_full.host.pinned != s_text.host.pinned + vis_full ||
+            s_tight_ring.host.pinned != s_tight_text.host.pinned + vis_ring ||
+            s_tight_ring.host.expert_bytes != experts * unit) {
+            std::fprintf(stderr, "one-card vision: full_delta=%llu (want %llu) ring_delta=%llu (want %llu) exp=%llu (want %llu)\n",
+                         (unsigned long long) (s_full.host.pinned - s_text.host.pinned), (unsigned long long) vis_full,
+                         (unsigned long long) (s_tight_ring.host.pinned - s_tight_text.host.pinned), (unsigned long long) vis_ring,
+                         (unsigned long long) s_tight_ring.host.expert_bytes, (unsigned long long) (experts * unit));
+            ++failures;
+        }
+
         available = 64 * GiB;
         basalt::model::MemoryAsk t;
         t.req.paths = {"vision"};
@@ -303,10 +340,13 @@ int main() {
         t.context = 32768;
         t.kv = "fp8";
         t.host_available = available;
-        basalt::model::MemoryPlan text, image, missing, multi, tight;
+        basalt::model::MemoryPlan text, image, tp_ring, missing, multi, tight;
         plan_memory(t, text);
         t.req.vision = true;
         plan_memory(t, image);
+        available = t.host_available = 51 * GiB;
+        plan_memory(t, tp_ring);
+        available = t.host_available = 64 * GiB;
         t.req.sessions = 2;
         plan_memory(t, multi);
         ask.req.gpus.mode = basalt::program::GpuMode::Tensor;
@@ -315,16 +355,14 @@ int main() {
         plan_memory(ask, missing);
         available = t.host_available = 3 * GiB;
         plan_memory(t, tight);
-        Pack pack;
-        std::string err;
-        open_pack("vision", pack, err);
-        if (!text.why.empty() || !image.why.empty() || image.cards.size() != 2 ||
-            image.host.pinned != text.host.pinned + ImageEncoder::staged_bytes_full(pack.geo) ||
-            tight.host.pinned != text.host.pinned + ImageEncoder::staged_bytes_ring(pack.geo) || tight.why.empty() ||
+        if (!text.why.empty() || !image.why.empty() || !tp_ring.why.empty() || image.cards.size() != 2 ||
+            image.host.pinned != text.host.pinned + vis_full ||
+            tp_ring.host.pinned != text.host.pinned + vis_ring ||
+            tight.host.pinned != text.host.pinned + vis_ring || tight.why.empty() ||
             missing.why.find("no image encoder") == std::string::npos ||
             multi.why.find("--max-running 1") == std::string::npos) {
-            std::fprintf(stderr, "tensor vision: %s / %s / %s / %s\n", text.why.c_str(), image.why.c_str(),
-                         missing.why.c_str(), multi.why.c_str());
+            std::fprintf(stderr, "tensor vision: %s / %s / %s / %s / %s\n", text.why.c_str(), image.why.c_str(),
+                         tp_ring.why.c_str(), missing.why.c_str(), multi.why.c_str());
             ++failures;
         }
     }
