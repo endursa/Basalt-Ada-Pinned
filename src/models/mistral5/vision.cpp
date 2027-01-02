@@ -292,7 +292,7 @@ uint64_t ImageEncoder::region_bytes(const Geometry& g, int cols, int rows) {
 uint64_t ImageEncoder::staged_bytes(const Geometry& g) { return staged_bytes_ring(g); }
 
 bool ImageEncoder::stage(const Pack& pack, int fd, std::string& err, uint64_t ram_reserve,
-                         const platform::HostMemory* hm_override) {
+                         const platform::HostMemory* hm_override, uint64_t reserved_bytes) {
     const Geometry& g = pack.geo;
     auto m = std::make_unique<Impl>();
     if (!m->init(g, err)) return false;
@@ -316,7 +316,7 @@ bool ImageEncoder::stage(const Pack& pack, int fd, std::string& err, uint64_t ra
     }
     platform::HostMemory hm;
     const bool have_hm = hm_override ? (hm = *hm_override, true) : platform::host_available_memory(hm);
-    const bool try_full = have_hm && can_pin_all(g, hm, ram_reserve);
+    const bool try_full = have_hm && can_pin_all(g, hm, ram_reserve, reserved_bytes);
     if (try_full && cudaHostAlloc((void**) &m->host, full_bytes, cudaHostAllocPortable) == cudaSuccess) {
         m->pinned_all = true;
         m->host_bytes = full_bytes;

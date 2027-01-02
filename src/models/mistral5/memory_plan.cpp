@@ -254,10 +254,11 @@ void plan_tensor(const model::MemoryAsk& ask, const Pack& pk, model::MemoryPlan&
     platform::HostMemory hm;
     const bool have_hm = platform::host_available_memory(hm);
     const uint64_t pin = have_hm ? hm.pinnable : ask.host_available;
-    // plan_tp2 stages the encoder before opening the expert store. The dry run has not paid for it yet.
+    // plan_tp2 sizes the encoder against the host RAM left after the expert store.
     if (req.vision && g.vision)
-        p.host.pinned += have_hm ? ImageEncoder::staged_bytes(g, hm, platform::ram_reserve())
-                                 : ImageEncoder::staged_bytes_ring(g);
+        p.host.pinned += have_hm
+                             ? ImageEncoder::staged_bytes(g, hm, platform::ram_reserve(), p.host.pinned + ram_total)
+                             : ImageEncoder::staged_bytes_ring(g);
     const bool store_mtp = layers == g.n_moe + 1;
     TpSlotSplit sp, sp_full;
     std::string reason;
@@ -415,14 +416,13 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
         }
     }
     if (const TensorRef* t = read.pack.find("token_embd")) p.host.pinned += t->bytes;
+    uint64_t vis_ring = 0;
     if (req.vision) {
         if (!g.vision) {
             p.why = "mistral5: --vision: the pack has no image encoder";
         } else {
-            platform::HostMemory vis_hm;
-            const bool have_hm = platform::host_available_memory(vis_hm);
-            p.host.pinned += have_hm ? ImageEncoder::staged_bytes(g, vis_hm, platform::ram_reserve())
-                                     : ImageEncoder::staged_bytes_ring(g);
+            vis_ring = ImageEncoder::staged_bytes_ring(g);
+            p.host.pinned += vis_ring;
         }
     }
     c.weights = w_bytes + adapters.dense;
@@ -465,7 +465,8 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     t.resident_budget = req.resident_budget;
     if (req.mmap_experts) t.diag_tier_ram = 0;
     platform::HostMemory hm;
-    if (platform::host_available_memory(hm)) {
+    const bool have_hm = platform::host_available_memory(hm);
+    if (have_hm) {
         t.host_available = hm.shared_room(true);
         t.host_physical = hm.physical().shared_room(true);
         t.cgroup_available = hm.cgroup_available;
@@ -487,6 +488,12 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     c.runtime = kContextBytes;
     const model::TierFit fit = model::plan_tier_card(c, t, layers, "mistral5: not enough device memory for the expert tier", p,
                                                      req.gpus.mode == program::GpuMode::Peer ? &peers : nullptr);
+    if (p.why.empty() && vis_ring > 0 && have_hm) {
+        const uint64_t spare = fit.main > 0 ? fit.one_each_ram : 0;
+        const uint64_t other_host = (p.host.pinned - vis_ring) + p.host.expert_bytes + spare;
+        if (ImageEncoder::can_pin_all(g, hm, t.ram_reserve, other_host))
+            p.host.pinned += ImageEncoder::staged_bytes_full(g) - vis_ring;
+    }
     // the routed reads' host room, where the start opens it (PromptPath::routed_fits, routed_measure): from what the tier, its spare
     // places and the buffers above leave of the RAM
     if (p.why.empty() && p.cards.size() == 1 && !req.reproducible && !req.diag_tier_frozen && fit.file == 0 && fit.start < g.n_expert) {

@@ -111,7 +111,11 @@ bool TpExpertStore::open(const Config& cfg, TpWorker& worker, core::LoadPlan& re
         it.host = p.ram[(size_t) l].data();
         reads.add(it);
     }
-    reads.planned_ram_bytes += p.ram_total;
+    // Only spans not committed synchronously remain to be deducted from free RAM when later stages size themselves.
+    uint64_t committed = 0;
+    for (const core::RamAllocation& a : p.ram)
+        if (a.allocation_pinned()) committed += a.capacity();
+    reads.planned_ram_bytes += p.ram_total > committed ? p.ram_total - committed : 0;
     const size_t tn = p.tab_n();
     p.owner.assign(tn, kCpu), p.on_gpu.assign(tn, 0), p.slot.assign(tn, -1);
     p.looks.assign(tn, 0), p.uses.assign(tn, 0), p.stamp.assign(tn, 0);
