@@ -293,6 +293,17 @@ int main() {
     // Tensor mode stages the image encoder in host memory before fitting the expert store.
     {
         using namespace basalt::models::mistral5;
+        const char* prev_stream = std::getenv("BASALT_MISTRAL5_VISION_STREAM");
+        const std::string saved_stream = prev_stream ? prev_stream : "";
+        auto set_stream_env = [](const char* val) {
+#if defined(_WIN32)
+            _putenv_s("BASALT_MISTRAL5_VISION_STREAM", val ? val : "");
+#else
+            if (val && *val) setenv("BASALT_MISTRAL5_VISION_STREAM", val, 1);
+            else unsetenv("BASALT_MISTRAL5_VISION_STREAM");
+#endif
+        };
+        set_stream_env(nullptr);
         available = 64 * GiB;
         basalt::model::MemoryAsk t;
         t.req.paths = {"vision"};
@@ -302,10 +313,13 @@ int main() {
         t.context = 32768;
         t.kv = "fp8";
         t.host_available = available;
-        basalt::model::MemoryPlan text, image, missing, multi, tight;
+        basalt::model::MemoryPlan text, image, stream, missing, multi, tight;
         plan_memory(t, text);
         t.req.vision = true;
         plan_memory(t, image);
+        set_stream_env("1");
+        plan_memory(t, stream);
+        set_stream_env(nullptr);
         t.req.sessions = 2;
         plan_memory(t, multi);
         ask.req.gpus.mode = basalt::program::GpuMode::Tensor;
@@ -314,16 +328,18 @@ int main() {
         plan_memory(ask, missing);
         available = t.host_available = 3 * GiB;
         plan_memory(t, tight);
+        set_stream_env(prev_stream ? saved_stream.c_str() : nullptr);
         Pack pack;
         std::string err;
         open_pack("vision", pack, err);
-        if (!text.why.empty() || !image.why.empty() || image.cards.size() != 2 ||
+        if (!text.why.empty() || !image.why.empty() || !stream.why.empty() || image.cards.size() != 2 ||
             image.host.pinned != text.host.pinned + ImageEncoder::staged_bytes_full(pack.geo) ||
+            stream.host.pinned != text.host.pinned + ImageEncoder::staged_bytes_ring(pack.geo) ||
             tight.host.pinned != text.host.pinned + ImageEncoder::staged_bytes_ring(pack.geo) || tight.why.empty() ||
             missing.why.find("no image encoder") == std::string::npos ||
             multi.why.find("--max-running 1") == std::string::npos) {
-            std::fprintf(stderr, "tensor vision: %s / %s / %s / %s\n", text.why.c_str(), image.why.c_str(),
-                         missing.why.c_str(), multi.why.c_str());
+            std::fprintf(stderr, "tensor vision: %s / %s / %s / %s / %s\n", text.why.c_str(), image.why.c_str(),
+                         stream.why.c_str(), missing.why.c_str(), multi.why.c_str());
             ++failures;
         }
     }

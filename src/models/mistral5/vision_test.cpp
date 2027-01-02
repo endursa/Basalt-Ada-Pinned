@@ -6,7 +6,9 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace {
@@ -72,6 +74,18 @@ int main() {
         const uint64_t ring = ImageEncoder::staged_bytes_ring(g);
         const uint64_t kGiB = 1ull << 30;
 
+        const char* prev_stream = std::getenv("BASALT_MISTRAL5_VISION_STREAM");
+        const std::string saved_stream = prev_stream ? prev_stream : "";
+        auto set_stream_env = [](const char* val) {
+#if defined(_WIN32)
+            _putenv_s("BASALT_MISTRAL5_VISION_STREAM", val ? val : "");
+#else
+            if (val && *val) setenv("BASALT_MISTRAL5_VISION_STREAM", val, 1);
+            else unsetenv("BASALT_MISTRAL5_VISION_STREAM");
+#endif
+        };
+        set_stream_env(nullptr);
+
         basalt::platform::HostMemory ample;
         ample.host_available = ample.host_pinnable = 16 * kGiB;
         ample.cgroup_available = ample.cgroup_limit = 16 * kGiB;
@@ -93,9 +107,14 @@ int main() {
         const bool ok_res = !ImageEncoder::can_pin_all(g, tight_res, 4 * kGiB) &&
                             ImageEncoder::staged_bytes(g, tight_res, 4 * kGiB) == ring;
 
-        const bool ok_pin = full > ring && ok_ample && ok_leaf && ok_res;
-        std::printf("%s pin budget: full=%.2f MiB ring=%.2f MiB ample=%d tight_leaf=%d tight_res=%d\n",
-                    ok_pin ? "ok" : "FAIL", full / 1048576.0, ring / 1048576.0, ok_ample, ok_leaf, ok_res);
+        set_stream_env("1");
+        const bool ok_stream = !ImageEncoder::can_pin_all(g, ample, 4 * kGiB) &&
+                               ImageEncoder::staged_bytes(g, ample, 4 * kGiB) == ring;
+        set_stream_env(prev_stream ? saved_stream.c_str() : nullptr);
+
+        const bool ok_pin = full > ring && ok_ample && ok_leaf && ok_res && ok_stream;
+        std::printf("%s pin budget: full=%.2f MiB ring=%.2f MiB ample=%d tight_leaf=%d tight_res=%d stream=%d\n",
+                    ok_pin ? "ok" : "FAIL", full / 1048576.0, ring / 1048576.0, ok_ample, ok_leaf, ok_res, ok_stream);
         fail += !ok_pin;
     }
     // the temporary device region sized from a picture's cells, for the Mistral 5 Nano vision geometry

@@ -237,6 +237,9 @@ chunk width. If a cache checkpoint falls at the start of the second picture, onl
 the pass. The next read owns the second picture. Short text, different widths and insufficient workspace keep their
 separate reads.
 
+Where the free RAM does not hold the encoder's weights and 4 GiB more, only two layers' worth are staged and each layer is read
+from the pack as a picture needs it. `BASALT_MISTRAL5_VISION_STREAM=1` always does that: for a machine whose RAM the experts fill.
+
 Checked on a short set of pictures (shapes and colours, printed text, a chart, a CPU graph, a diagram, a 56-pixel square): every
 answer names what the picture shows; two pictures in one turn keep their order; a picture in an earlier turn is answered from two
 turns later; decode speed after the pictures is within a few percent of what it was before them. `tools/mistral5_vision_gate.py`
