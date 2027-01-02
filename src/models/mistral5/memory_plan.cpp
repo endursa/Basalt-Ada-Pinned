@@ -405,16 +405,19 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
         return;
     }
     uint64_t w_bytes = core::cuda_malloc_bytes(dense_b);
+    size_t draft_ids = 0;
     if (mtp) {
         std::vector<int32_t> ids;
         std::string path, note;
         if (const std::string e = read_draft_ids(g.n_vocab, ids, path, note); !e.empty()) {
             p.why = "mistral5: " + e;
         } else {
+            draft_ids = ids.size();
             w_bytes += draft_head_bytes(g, ids.size());
         }
     }
-    if (const TensorRef* t = read.pack.find("token_embd")) p.host.pinned += t->bytes;
+    if (embed_from_file(mtp, draft_ids)) p.host.pinned += EmbedFile::host_bytes((int) g.n_embd, draft_ids, kDraftCtxRows);
+    else if (const TensorRef* t = read.pack.find("token_embd")) p.host.pinned += t->bytes;
     if (req.vision) {
         if (!g.vision) {
             p.why = "mistral5: --vision: the pack has no image encoder";
@@ -428,7 +431,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     c.weights = w_bytes + adapters.dense;
 
     const uint64_t free_b = c.free > c.weights + kContextBytes ? c.free - c.weights - kContextBytes : 0;
-    const Sizing sz = size_start(g, kv, mtp, drafts, want, req, experts, free_b);
+    const Sizing sz = size_start(g, kv, mtp, drafts, want, req, experts, free_b, embed_from_file(mtp, draft_ids));
     c.weights += vhead_bytes(g, experts, sz, req.expert_cache, free_b, c.reserve);
     const uint64_t available = c.free > c.weights ? c.free - c.weights : 0;
     if (!p.why.empty()) {

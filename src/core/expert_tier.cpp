@@ -51,7 +51,7 @@ ExpertTier::~ExpertTier() {
     finish_reads(read_err);   // the reads write into the RAM tier or staging ring freed below
     wait_stage_all();
     finish_deferred_restore(/*cancel_queued=*/true);
-    if (file_.data() != nullptr) platform::ram_guard_reclaim_view(nullptr, 0);   // before the view is unmapped
+    if (file_.data() != nullptr) platform::ram_guard_reclaim_view(file_.data(), 0);   // before the view is unmapped
     report("final");
     if (copy_stream_) issue(-1, kAllPieces);
     if (!peer_moves_.empty()) {   // every card: an idle card's sync is cheap, a skipped one leaves a copy in flight

@@ -73,6 +73,7 @@ struct Work {
     void* attn_scr = nullptr;
     void* top_scr = nullptr;
     int32_t* io = nullptr;                                      // tokens [R], positions [R]; with adapters each row's [R]
+    uint16_t* emb = nullptr;                                    // [R][E]: a window's embedding rows with the table in the file (EmbedFile)
     float *ad_z = nullptr, *ad_zr = nullptr;                    // with adapters: their steps' scratch, the routed branch's apart
 };
 
@@ -93,6 +94,7 @@ struct Drafts {
     void* screen = nullptr;     // the head screen's scratch
     int32_t* io = nullptr;      // [0] the first step's position, [1] its token, [2..] each draft
     int32_t* io_h = nullptr;    // pinned
+    uint16_t* emb_h = nullptr;  // pinned [E]: the anchor's embedding row (EmbedFile)
     float* lp_h = nullptr;      // pinned
     std::map<uint64_t, core::CapturedGraph> graphs;
     std::set<uint64_t> direct;
@@ -111,6 +113,7 @@ struct BatchScratch {
     Work w;
     float* logits = nullptr;      // [rows][V]
     int32_t* io_h = nullptr;      // pinned [kStage][3][rows]
+    uint16_t* emb_h = nullptr;    // pinned [kStage][rows][E]: the windows' and draft batches' embedding rows (EmbedFile)
     /// The slots' drafts in one chain (draft_batch), a row a slot, on w and the logits: each step's positions, tokens and
     /// picks [2 kMaxDrafts + 1][slots] (and their pinned staging), the first step's states, the block's rows, the picks' log
     /// probabilities [kMaxDrafts][slots][kLogprobStride].
@@ -151,7 +154,7 @@ struct BatchScratch {
 /// The shared scratch, the batch window's of `rows` rows for `context` positions (rows 0: none).
 /// Without `need_lp` / `need_draft_screen` / `need_draft_logits`, as batch_bytes.
 bool batch_init(BatchScratch& b, const Geometry& g, int rows, int verify_rows, int64_t context, int slots, bool mtp, std::string& err,
-                bool need_lp = true, bool need_draft_screen = true, bool need_draft_logits = true);
+                bool need_lp = true, bool need_draft_screen = true, bool need_draft_logits = true, bool embed_file = false);
 
 class Session;
 struct TpPrompt;
@@ -356,6 +359,7 @@ private:
     void stage(Work& w, const int32_t* tokens, int rows, int64_t pos0);
     /// `vhead`: the head in its two stages, exact only on the rows a greedy pick or a list of at most kSamplerNarrowMax reads
     /// (1), or those and every row within kVheadDepth of the best (2: min_p with no top_k).
+    void embed_window(const Work& w, int rows);
     bool forward(const int32_t* tokens, int rows, int64_t pos0, int head, const float* embeds, std::string& err, int vhead = 0);
     /// The last window's logits exact on every row: the whole head again over the rows' states after a two-stage one.
     bool ensure_exact_logits(std::string& err);
@@ -546,6 +550,7 @@ private:
     int64_t mtp_next_ = 0;                   // the MTP caches hold earlier positions, h_last_ holds this row
     Drafts ds_;
     int32_t *pick_ = nullptr, *pick_h_ = nullptr, *io_h_ = nullptr;
+    uint16_t* emb_h_ = nullptr;   // pinned [kStage][w_.R][E]: the windows' embedding rows (EmbedFile)
     cudaEvent_t stage_ev_[kStage] = {};
     uint64_t stage_n_ = 0;
     std::vector<int32_t> hist_;

@@ -239,6 +239,8 @@ separate reads.
 
 Where the free RAM does not hold the encoder's weights and 4 GiB more, only two layers' worth are staged and each layer is read
 from the pack as a picture needs it. `BASALT_MISTRAL5_VISION_STREAM=1` always does that: for a machine whose RAM the experts fill.
+`BASALT_MISTRAL5_EMBED_FILE=1` leaves the token embedding (1.5 GiB) in the pack file for the same reason: its rows are read as
+they are needed, about 0.24 GiB stays page-locked for the drafter's vocabulary and the staging. One card or peer mode.
 
 Checked on a short set of pictures (shapes and colours, printed text, a chart, a CPU graph, a diagram, a 56-pixel square): every
 answer names what the picture shows; two pictures in one turn keep their order; a picture in an earlier turn is answered from two

@@ -61,7 +61,7 @@ __global__ void __launch_bounds__(kThreads) embed_streams_kernel(const uint16_t*
                                                                   int width, int copies, float* __restrict__ out) {
     constexpr int kUnroll = 12;
     const int r = blockIdx.x;
-    const uint16_t* row = table + (size_t) tokens[r] * width;
+    const uint16_t* row = table + (tokens ? (size_t) tokens[r] : (size_t) r) * width;
     float* o = out + (size_t) r * copies * width;
     for (int base = 0; base < width; base += kThreads * kUnroll) {
         uint16_t b[kUnroll];
@@ -79,6 +79,34 @@ __global__ void __launch_bounds__(kThreads) embed_streams_kernel(const uint16_t*
             }
         }
     }
+}
+
+// Rows of tokens the drafter picked: index[token] its row, the vocabulary's own in `base` (host memory), the spare ones on the card.
+__global__ void __launch_bounds__(kThreads) embed_draft_kernel(const uint16_t* __restrict__ base, const uint16_t* __restrict__ spare,
+                                                               int32_t n_base, const int32_t* __restrict__ index,
+                                                               const int32_t* __restrict__ tokens, int width, float* __restrict__ out) {
+    constexpr int kUnroll = 12;
+    const int r = blockIdx.x;
+    const int32_t at = index[tokens[r]];
+    const uint16_t* row = at < n_base ? base + (size_t) at * width : spare + (size_t) (at - n_base) * width;
+    float* o = out + (size_t) r * width;
+    for (int b0 = 0; b0 < width; b0 += kThreads * kUnroll) {
+        uint16_t b[kUnroll];
+#pragma unroll
+        for (int u = 0; u < kUnroll; ++u) {
+            const int i = b0 + u * kThreads + threadIdx.x;
+            b[u] = i < width ? row[i] : (uint16_t) 0;
+        }
+#pragma unroll
+        for (int u = 0; u < kUnroll; ++u) {
+            const int i = b0 + u * kThreads + threadIdx.x;
+            if (i < width) o[i] = __uint_as_float((uint32_t) b[u] << 16);
+        }
+    }
+}
+
+__global__ void embed_index_kernel(int32_t* __restrict__ index, const int32_t* __restrict__ puts, int32_t first, int n) {
+    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += gridDim.x * blockDim.x) index[puts[2 * i]] = first + puts[2 * i + 1];
 }
 
 __global__ void __launch_bounds__(kThreads) replicate_kernel(const float* __restrict__ x, int width, float* __restrict__ out) {
@@ -484,6 +512,19 @@ void embed_rows(const uint16_t* table, const int32_t* tokens, int rows, int widt
     if (rows <= 0) return;
     embed_streams_kernel<<<rows, kThreads, 0, (cudaStream_t) stream>>>(table, tokens, width, 1, out);
     check("embed_rows");
+}
+
+void embed_draft_rows(const uint16_t* base, const uint16_t* spare, int32_t n_base, const int32_t* index, const int32_t* tokens,
+                      int rows, int width, float* out, void* stream) {
+    if (rows <= 0) return;
+    embed_draft_kernel<<<rows, kThreads, 0, (cudaStream_t) stream>>>(base, spare, n_base, index, tokens, width, out);
+    check("embed_draft_rows");
+}
+
+void embed_index_put(int32_t* index, const int32_t* puts, int32_t first, int n, void* stream) {
+    if (n <= 0) return;
+    embed_index_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, (cudaStream_t) stream>>>(index, puts, first, n);
+    check("embed_index_put");
 }
 
 void replicate_streams(const float* x, int rows, int width, float* streams, void* stream) {

@@ -32,7 +32,8 @@ int64_t proj_width(const Geometry& g) {
 // `batch`: every row on the window kernels. `reuse` packs the allocated layout, not the tier's placement budget.
 // Otherwise more rows than kRows are a prompt chunk's, whose products have their own planes (prompt.hpp).
 template <class A>
-void lay_work(Work& w, const Geometry& g, int R, int64_t context, A&& a, bool batch = false, bool reuse = false) {
+void lay_work(Work& w, const Geometry& g, int R, int64_t context, A&& a, bool batch = false, bool reuse = false,
+              bool embed_file = false) {
     const int64_t E = g.n_embd, P = (int64_t) R * g.n_used;
     auto f = [&](int64_t n) { return (float*) a((size_t) n * 4); };
     w.R = R;
@@ -121,6 +122,7 @@ void lay_work(Work& w, const Geometry& g, int R, int64_t context, A&& a, bool ba
     w.attn_scr = share_scores ? w.scores : a(attention);
     w.top_scr = a(std::max<size_t>(idx_topk_scratch_bytes(batch ? R : w.pass, g.top_k, context), 256));
     w.io = (int32_t*) a((size_t) (g.adapter_rank > 0 ? 3 : 2) * R * 4);
+    w.emb = !chunk && embed_file ? (uint16_t*) a((size_t) R * g.n_embd * 2) : nullptr;
     if (g.adapter_rank > 0) {
         w.ad_z = f((int64_t) bk::adapter::scratch_floats(bk::adapter::kMaxDests, R, g.adapter_rank));
         w.ad_zr = f((int64_t) bk::adapter::scratch_floats(1, R, g.adapter_rank));
@@ -172,8 +174,9 @@ struct Bump {
 // The MTP chain's scratch (one row), shared by the sessions.
 // Without `need_logits` no head logits or their log probabilities' scratch, without `need_screen` no head screen scratch.
 template <class A>
-void lay_drafts(Drafts& d, const Geometry& g, int64_t context, A&& a, bool need_screen = true, bool need_logits = true) {
-    lay_work(d.w, g, 1, context, a);
+void lay_drafts(Drafts& d, const Geometry& g, int64_t context, A&& a, bool need_screen = true, bool need_logits = true,
+                bool embed_file = false) {
+    lay_work(d.w, g, 1, context, a, false, false, embed_file);
     auto f = [&](int64_t n) { return (float*) a((size_t) n * 4); };
     const int64_t E = g.n_embd;
     d.hin = f(E), d.cat = f(2 * E), d.x = f(E), d.res = f(E);
@@ -255,7 +258,7 @@ void lay_row_kv(BatchScratch& b, const Geometry& g, A&& a) {
 }
 
 uint64_t batch_bytes(const Geometry& g, int rows, int verify_rows, int64_t context, bool need_lp, bool need_draft_screen,
-                     bool need_draft_logits) {
+                     bool need_draft_logits, bool embed_file) {
     uint64_t sum = 0;
     alignas(16) static uint8_t mark[16];
     const auto count = [&](size_t bytes) -> void* {
@@ -263,12 +266,12 @@ uint64_t batch_bytes(const Geometry& g, int rows, int verify_rows, int64_t conte
         return mark;
     };
     Work w;
-    lay_work(w, g, verify_rows, context, count, true);   // a session window's
+    lay_work(w, g, verify_rows, context, count, true, false, embed_file);   // a session window's
     Drafts d;
-    lay_drafts(d, g, context, count, need_draft_screen, need_draft_logits);
+    lay_drafts(d, g, context, count, need_draft_screen, need_draft_logits, embed_file);
     if (need_lp) count(lp_floats(g, verify_rows) * 4);
     if (rows > 0) {
-        lay_work(w, g, rows, context, count, true);
+        lay_work(w, g, rows, context, count, true, false, embed_file);
         count((size_t) rows * g.n_vocab * 4);
         BatchScratch b;
         lay_batch_drafts(b, g, rows, count);
@@ -277,7 +280,7 @@ uint64_t batch_bytes(const Geometry& g, int rows, int verify_rows, int64_t conte
     return sum + PromptPath::bytes(g, context) + (rows > 0 ? 256ull << 20 : 0);   // and the batch windows' graphs
 }
 
-uint64_t scratch_bytes(const Geometry& g, int rows, int verify_rows, int64_t context, bool mtp) {
+uint64_t scratch_bytes(const Geometry& g, int rows, int verify_rows, int64_t context, bool mtp, bool embed_file) {
     uint64_t sum = 0;
     alignas(16) static uint8_t mark[16];
     const auto count = [&](size_t bytes) -> void* {
@@ -285,14 +288,14 @@ uint64_t scratch_bytes(const Geometry& g, int rows, int verify_rows, int64_t con
         return mark;
     };
     Work w;
-    lay_work(w, g, verify_rows, context, count, true);
+    lay_work(w, g, verify_rows, context, count, true, false, embed_file);
     if (mtp) {
         Drafts d;
-        lay_drafts(d, g, context, count);
+        lay_drafts(d, g, context, count, true, true, embed_file);
     }
     count(lp_floats(g, verify_rows) * 4);
     if (rows > 0) {
-        lay_work(w, g, rows, context, count, true, true);
+        lay_work(w, g, rows, context, count, true, true, embed_file);
         count((size_t) rows * g.n_vocab * 4);
         if (mtp) {
             BatchScratch b;
@@ -310,6 +313,7 @@ BatchScratch::~BatchScratch() {
     shared.graphs.clear();
     for (void* p : bufs) cudaFree(p);
     if (io_h) cudaFreeHost(io_h);
+    if (emb_h) cudaFreeHost(emb_h);
     if (dr.io_h) cudaFreeHost(dr.io_h);
     if (row_kv_h) cudaFreeHost(row_kv_h);
     if (gseg_h) cudaFreeHost(gseg_h);
@@ -319,15 +323,15 @@ BatchScratch::~BatchScratch() {
 }
 
 bool batch_init(BatchScratch& b, const Geometry& g, int rows, int verify_rows, int64_t context, int slots, bool mtp, std::string& err,
-                bool need_lp, bool need_draft_screen, bool need_draft_logits) {
+                bool need_lp, bool need_draft_screen, bool need_draft_logits, bool embed_file) {
     b.shared.set_slots(slots);
     bool ok = true;
     const auto a = [&](size_t n) { return core::device_take(b.bufs, n, ok); };
-    lay_work(b.solo, g, verify_rows, context, a, true);
-    if (mtp) lay_drafts(b.draft, g, context, a, need_draft_screen, need_draft_logits);
+    lay_work(b.solo, g, verify_rows, context, a, true, false, embed_file);
+    if (mtp) lay_drafts(b.draft, g, context, a, need_draft_screen, need_draft_logits, embed_file);
     if (need_lp) b.lp = (float*) a(lp_floats(g, verify_rows) * 4);
     if (ok && rows > 0) {
-        lay_work(b.w, g, rows, context, a, true, true);
+        lay_work(b.w, g, rows, context, a, true, true, embed_file);
         b.logits = (float*) a((size_t) rows * g.n_vocab * 4);
         if (mtp) lay_batch_drafts(b, g, rows, a);
         lay_row_kv(b, g, a);
@@ -346,6 +350,11 @@ bool batch_init(BatchScratch& b, const Geometry& g, int rows, int verify_rows, i
     if (cudaHostAlloc((void**) &b.io_h, batch_io_slot_offset(kStage, rows) * sizeof(int32_t), cudaHostAllocDefault) != cudaSuccess) {
         b.io_h = nullptr;
         err = "cannot pin the batch window's staging";
+        return false;
+    }
+    if (b.w.emb && cudaHostAlloc((void**) &b.emb_h, (size_t) kStage * rows * g.n_embd * 2, cudaHostAllocDefault) != cudaSuccess) {
+        b.emb_h = nullptr;
+        err = "cannot pin the batch window's embedding rows";
         return false;
     }
     if (cudaHostAlloc((void**) &b.gseg_h, (size_t) kStage * bk::kWindowSegsMax * sizeof(GdpSeg), cudaHostAllocDefault) != cudaSuccess) {
@@ -396,7 +405,8 @@ bool Mistral5Model::shared_init(std::string& err) {
     prompt_ = std::make_unique<PromptPath>(*this);
     if (!prompt_->init(err)) return false;
     batch_[0] = std::make_unique<BatchScratch>();
-    return batch_init(*batch_[0], geo(), batch_rows_, verify_rows_, ctx_, slots_, mtp_, err);
+    return batch_init(*batch_[0], geo(), batch_rows_, verify_rows_, ctx_, slots_, mtp_, err, true, true, true,
+                      embed_file_ != nullptr);
 }
 
 Session::~Session() {
@@ -492,6 +502,16 @@ bool Session::init(std::string& err) {
     pinned_.push_back(h);
     io_h_ = (int32_t*) h;
     pick_h_ = io_h_ + (size_t) kStage * 3 * w_.R;
+    if (m_.embed_file()) {
+        const size_t row = (size_t) g_.n_embd * 2;
+        if (cudaHostAlloc(&h, ((size_t) kStage * w_.R + 1) * row, cudaHostAllocDefault) != cudaSuccess) {
+            err = "cannot pin the embedding rows' staging";
+            return false;
+        }
+        pinned_.push_back(h);
+        emb_h_ = (uint16_t*) h;
+        ds_.emb_h = emb_h_ + (size_t) kStage * w_.R * g_.n_embd;
+    }
     if (m_.mtp()) {
         if (cudaHostAlloc(&h, 64 * 4 + (size_t) kMaxDrafts * bk::kLogprobStride * 4, cudaHostAllocDefault) != cudaSuccess) {
             err = "cannot pin the drafter's staging";

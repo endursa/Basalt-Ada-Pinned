@@ -84,6 +84,8 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
                 if (cudaMemcpyAsync(w.hn, source, (size_t) n_of(s) * E * 4, cudaMemcpyHostToDevice, stream_) != cudaSuccess)
                     throw std::runtime_error("cannot copy the picture's rows");
                 replicate_streams(w.hn, n_of(s), E, w.streams, stream_);
+            } else if (EmbedFile* f = m_.embed_file()) {
+                f->launch(tokens_of(s), n_of(s), w.io, kStreams, w.streams, stream_);
             } else {
                 embed_streams(m_.embedding(), w.io, n_of(s), E, w.streams, stream_);
             }
@@ -331,7 +333,10 @@ model::Result Session::encode_image(const uint8_t* data, size_t bytes, std::vect
     std::vector<uint16_t> raw((size_t) E);
     for (int t = 0; t < 2; ++t) {
         const int64_t id = t == 0 ? g_.img_break : g_.img_end;
-        if (const uint16_t* h = m_.embedding_host()) {
+        if (EmbedFile* f = m_.embed_file()) {
+            const int32_t tok = (int32_t) id;
+            f->gather(&tok, 1, raw.data());
+        } else if (const uint16_t* h = m_.embedding_host()) {
             std::copy(h + (size_t) id * E, h + (size_t) (id + 1) * E, raw.begin());
         } else if (core::device_copy(raw.data(), m_.embedding() + (size_t) id * E, (size_t) E * 2, cudaMemcpyDeviceToHost) !=
                    cudaSuccess) {

@@ -82,14 +82,20 @@ int guard_reclaim_cases() {
     report("read, before the guard has it", before, !measured || before > 0.9);
 
     ram_guard_reclaim_view(base, bytes);
+    // Registering and withdrawing an unrelated second view must not drop the first view.
+    static const uint8_t dummy = 0;
+    ram_guard_reclaim_view(&dummy, 4096);
+    ram_guard_reclaim_view(&dummy, 0);
 #if defined(_WIN32)
     {
+        const uint64_t gen_before = ram_guard_reclaim_gen();
         const WorkingSetCopy copy;
         { const WorkingSetCopy nested; }
         report("an outer capture survives a nested copy", -1.0, WorkingSetCopy::active());
         ram_guard_reclaim_now();
         const double share = resident();
         report("a long capture still lets the guard reclaim", share, share < 0.1);
+        report("reclaim advances the view-reclaim generation", -1.0, ram_guard_reclaim_gen() > gen_before);
     }
     report("the last capture releases its priority", -1.0, !WorkingSetCopy::active());
     touch();
@@ -104,7 +110,7 @@ int guard_reclaim_cases() {
     report("handed to the guard, reading within the lead", given, !measured || given < 0.1);
     report("given back, the bytes read as written", -1.0, intact());
 
-    ram_guard_reclaim_view(nullptr, 0);
+    ram_guard_reclaim_view(base, 0);
     touch();
     for (int i = 0; i < 10; ++i) {
         start_ram_guard(near_floor());

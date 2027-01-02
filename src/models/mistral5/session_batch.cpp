@@ -76,6 +76,12 @@ bool Session::batch_stage(const model::BatchView& v, model::GraphLru<core::Captu
     for (const Seg& sg : segs_)
         if (adapted_) std::fill_n(io + 2 * b.w.R + sg.row0, sg.rows, sg.s->adapter_);
     cudaMemcpyAsync(b.w.io, io, (size_t) (adapted_ ? 3 : 2) * b.w.R * 4, cudaMemcpyHostToDevice, stream_);
+    if (EmbedFile* f = m_.embed_file()) {
+        const int n = (int) v.w.tokens.size();
+        uint16_t* e = b.emb_h + (size_t) slot * b.w.R * g_.n_embd;
+        f->gather(v.w.tokens.data(), n, e);
+        cudaMemcpyAsync(b.w.emb, e, (size_t) n * g_.n_embd * 2, cudaMemcpyHostToDevice, stream_);
+    }
     stage_row_kv(slot, false);
     cudaEventRecord(b.stage_ev[slot], stream_);
     return check(err);
@@ -124,7 +130,7 @@ bool Session::batch_forward(const model::BatchView& v, std::string& err) {
     Work& w = m_.batch().w;
     try {
         const bk::PdlScope pdl(true, true);   // the window's kernels launch in the shadow of the ones before them
-        embed_streams(m_.embedding(), w.io, v.w.rows, g_.n_embd, w.streams, stream_);
+        embed_window(w, v.w.rows);
         body(w, v.w.rows, any_head_ ? v.w.rows : 0, 0, true);
     } catch (const std::exception& e) {
         err = e.what();

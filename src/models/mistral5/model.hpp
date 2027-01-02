@@ -13,6 +13,7 @@
 #include "basalt/model/memory_plan.hpp"
 #include "basalt/spec/draft_ctx.hpp"
 #include "basalt/models/mistral5/kernels.hpp"
+#include "models/mistral5/embed_file.hpp"
 #include "models/mistral5/pack.hpp"
 #include "models/mistral5/tp_experts.hpp"
 #include "models/mistral5/tp_worker.hpp"
@@ -129,7 +130,9 @@ public:
     const std::vector<BlockWeights>& blocks(int rank = 0) const { return blocks_[rank]; }
     const MtpWeights* mtp(int rank = 0) const { return mtp_ ? &mtp_w_[rank] : nullptr; }
     const uint16_t* embedding() const { return embd_dev_; }
-    const uint16_t* embedding_host() const { return embd_host_; }   ///< null when the table is in VRAM
+    const uint16_t* embedding_host() const { return embd_host_; }   ///< null when the table is in VRAM or the file
+    /// The table left in the pack file (BASALT_MISTRAL5_EMBED_FILE; embedding() is null then), null otherwise.
+    EmbedFile* embed_file() const { return embed_file_.get(); }
     const Mx8& head(int rank = 0) const { return head_[rank]; }
     /// The MTP block's head: the rows of the draft vocabulary's tokens (draft_map: a row's token), else the whole head
     /// (draft_map null).
@@ -304,6 +307,7 @@ private:
     uint64_t dense_at_ = 0;
     uint16_t* embd_host_ = nullptr;
     uint16_t* embd_dev_ = nullptr;
+    std::unique_ptr<EmbedFile> embed_file_;
     Mx8 head_[2];
     Mx8 dhead_[2];
     int32_t* dmap_[2] = {};
@@ -363,14 +367,14 @@ uint64_t slot_bytes(const Geometry& g, bool mtp, int rows);
 /// Without `need_lp` no row_logprobs scratch, without `need_draft_screen` / `need_draft_logits` no drafter head screen or
 /// logits (a tensor-mode card that never reads them).
 uint64_t batch_bytes(const Geometry& g, int rows, int verify_rows, int64_t context, bool need_lp = true,
-                     bool need_draft_screen = true, bool need_draft_logits = true);
+                     bool need_draft_screen = true, bool need_draft_logits = true, bool embed_file = false);
 
 /// --gpu-mode tensor: a card's bytes of a session's fixed region (its DeltaProduct states and records, its window's final
 /// states and picks, its drafter's own rows) for windows of `rows` rows.
 uint64_t tp_slot_bytes(const Geometry& local, bool mtp, int rows);
 
 /// The device bytes batch_init takes (the sessions' shared scratch) for `rows` batch rows.
-uint64_t scratch_bytes(const Geometry& g, int rows, int verify_rows, int64_t context, bool mtp);
+uint64_t scratch_bytes(const Geometry& g, int rows, int verify_rows, int64_t context, bool mtp, bool embed_file = false);
 
 /// What the start sizes beside the experts' tier for a context: the slots, the rows of a batch window, the KV pool's cells
 /// and budget, and `need`, the bytes the tier keeps free beside its copies (cells, the slots' state room, the shared scratch
@@ -385,7 +389,7 @@ struct Sizing {
 };
 int verify_window_rows(const model::LoadRequest& req, int drafts);
 Sizing size_start(const Geometry& g, KvFmt kv, bool mtp, int drafts, int64_t context, const model::LoadRequest& req,
-                  const std::vector<ExpertLayer>& layers, uint64_t free_b);
+                  const std::vector<ExpertLayer>& layers, uint64_t free_b, bool embed_file = false);
 /// The main card bytes each tier arrangement leaves free (core::ExpertTier::Reserve).
 core::ExpertTier::Reserve tier_reserve(const Sizing& sizing);
 /// Card bytes of the verify head's 2-bit copy and scratch on one card, 0 when the start skips them: the head's shape has no

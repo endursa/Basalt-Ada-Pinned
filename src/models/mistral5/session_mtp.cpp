@@ -32,7 +32,8 @@ bool Session::mtp_history(Work& w, int64_t pos0, int rows, const int32_t* next, 
         const int n = std::min(w.R, rows - r0);
         if (chunk) prompt_->stage(next + r0, n, pos0 + r0, stream_);
         else stage(w, next + r0, n, pos0 + r0);
-        embed_rows(m_.embedding(), w.io, n, E, w.xr, stream_);
+        if (EmbedFile* f = m_.embed_file(); f && chunk) f->launch(next + r0, n, w.io, 1, w.xr, stream_);
+        else embed_rows(f ? w.emb : m_.embedding(), f ? nullptr : w.io, n, E, w.xr, stream_);
         mtp_concat(w.xr, h + (size_t) r0 * E, mt.enorm, mt.hnorm, g_.rms_eps, n, E, w.proj, stream_);   // proj: 2 E a row and more
         mx8(w, mt.eh, w.proj, n, w.xf);
         bk::rms_norm_rows(w.xf, mt.attn_norm, n, E, g_.rms_eps, w.xa, stream_);
@@ -75,12 +76,18 @@ bool Session::history_flush(std::string& err) {
     std::copy(q.tok.begin(), q.tok.end(), io);
     std::copy(q.pos.begin(), q.pos.end(), io + w.R);
     cudaMemcpyAsync(w.io, io, (size_t) kHistoryIoPlanes * w.R * 4, cudaMemcpyHostToDevice, stream_);
+    if (EmbedFile* f = m_.embed_file()) {
+        uint16_t* e = b.emb_h + (size_t) slot * w.R * g_.n_embd;
+        f->gather(q.tok.data(), rows, e);
+        cudaMemcpyAsync(w.emb, e, (size_t) rows * g_.n_embd * 2, cudaMemcpyHostToDevice, stream_);
+    }
     segs_.clear();
     for (const BatchScratch::History::Item& it : q.items) segs_.push_back({it.s, it.row0, it.rows, (int64_t) q.pos[(size_t) it.row0], 1});
     stage_row_kv(slot, true);   // the MTP block's row table for these rows: each row's own session's cache
     cudaEventRecord(b.stage_ev[slot], stream_);
     try {
-        embed_rows(m_.embedding(), w.io, rows, E, w.xr, stream_);
+        if (m_.embed_file()) embed_rows(w.emb, nullptr, rows, E, w.xr, stream_);
+        else embed_rows(m_.embedding(), w.io, rows, E, w.xr, stream_);
         mtp_concat(w.xr, b.dr.cat, mt.enorm, mt.hnorm, g_.rms_eps, rows, E, w.proj, stream_);
         mx8(w, mt.eh, w.proj, rows, w.xf);
         bk::rms_norm_rows(w.xf, mt.attn_norm, rows, E, g_.rms_eps, w.xa, stream_);
@@ -111,7 +118,9 @@ void Session::draft_rows(int rows, int n, int64_t keys) {
         const int32_t* pos = b.dr.io + (size_t) j * S;
         const int32_t* tok = b.dr.io + (size_t) (kMaxDrafts + j) * S;
         int32_t* pick = b.dr.io + (size_t) (kMaxDrafts + 1 + j) * S;
-        embed_rows(m_.embedding(), tok, rows, E, w.xa, stream_);
+        if (const EmbedFile* f = m_.embed_file(); !f) embed_rows(m_.embedding(), tok, rows, E, w.xa, stream_);
+        else if (j == 0) embed_rows(w.emb, nullptr, rows, E, w.xa, stream_);   // the anchors' rows (draft_batch)
+        else f->draft_rows(tok, rows, w.xa, stream_);
         mtp_concat(w.xa, j == 0 ? b.dr.hin : w.hn, mt.enorm, mt.hnorm, eps, rows, E, b.dr.cat, stream_);
         mx8(w, mt.eh, b.dr.cat, rows, b.dr.x);
         bk::rms_norm_rows(b.dr.x, mt.moe.norm, rows, E, eps, w.xr, stream_);
@@ -237,8 +246,13 @@ model::Result Session::draft_batch(model::ModelSession* const* peers, const int3
         return model::Result{model::Status::Error, "mistral5: the drafter: " + e};
     };
     cudaMemcpyAsync(b.dr.io, b.dr.io_h, (size_t) (kMaxDrafts + 1) * S * 4, cudaMemcpyHostToDevice, stream_);
-    const int slot = (int) (b.stage_n++ % kStage);   // the MTP caches' row table, staged as a window's
+    const int slot = (int) (b.stage_n++ % kStage);   // the MTP caches' row table and anchor embeddings, staged in the ring
     core::window_sync::host_sync(b.stage_ev[slot]);
+    if (EmbedFile* f = m_.embed_file()) {
+        uint16_t* e = b.emb_h + (size_t) slot * b.w.R * g_.n_embd;
+        f->gather(b.dr.io_h + (size_t) kMaxDrafts * S, rows, e);
+        cudaMemcpyAsync(b.w.emb, e, (size_t) rows * g_.n_embd * 2, cudaMemcpyHostToDevice, stream_);
+    }
     stage_row_kv(slot, true);
     cudaEventRecord(b.stage_ev[slot], stream_);
     if (!m_.experts()->begin_window(stream_, err, true)) return fail(err);
@@ -272,7 +286,9 @@ void Session::draft_chain(int n, int64_t keys) {
     for (int j = 0; j < n; ++j) {
         const int32_t* pos = ds_.io + j;
         const int32_t* tok = ds_.io + kMaxDrafts + j;
-        embed_rows(m_.embedding(), tok, 1, E, w.xa, stream_);
+        if (const EmbedFile* f = m_.embed_file(); !f) embed_rows(m_.embedding(), tok, 1, E, w.xa, stream_);
+        else if (j == 0) embed_rows(w.emb, nullptr, 1, E, w.xa, stream_);   // the anchor's row (draft_begin)
+        else f->draft_rows(tok, 1, w.xa, stream_);
         mtp_concat(w.xa, j == 0 ? ds_.hin : w.hn, mt.enorm, mt.hnorm, eps, 1, E, ds_.cat, stream_);
         mx8(w, mt.eh, ds_.cat, 1, ds_.x);
         bk::rms_norm_rows(ds_.x, mt.moe.norm, 1, E, eps, w.xr, stream_);
@@ -324,6 +340,10 @@ model::Result Session::draft_begin(int32_t anchor, int64_t pos, int n) {
     ds_.io_h[kMaxDrafts] = anchor;
     m_.draft_ctx(nullptr, 0, anchor, stream_);
     cudaMemcpyAsync(ds_.io, ds_.io_h, (size_t) (kMaxDrafts + 1) * 4, cudaMemcpyHostToDevice, stream_);
+    if (EmbedFile* f = m_.embed_file()) {
+        f->gather(&anchor, 1, ds_.emb_h);
+        cudaMemcpyAsync(ds_.w.emb, ds_.emb_h, (size_t) g_.n_embd * 2, cudaMemcpyHostToDevice, stream_);
+    }
     cudaMemcpyAsync(ds_.hin, h_last_, (size_t) g_.n_embd * 4, cudaMemcpyDeviceToDevice, stream_);
     if (!m_.experts()->begin_window(stream_, err, true)) return {model::Status::Error, "mistral5: the drafter: " + err};
     const int64_t keys = keys_of(pos + n - 2);

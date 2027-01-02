@@ -54,7 +54,7 @@ int verify_window_rows(const model::LoadRequest& req, int) {
     return 1;
 }
 uint64_t tp_slot_bytes(const Geometry&, bool, int) { return 0; }
-uint64_t batch_bytes(const Geometry&, int, int, int64_t, bool, bool, bool) { return 0; }
+uint64_t batch_bytes(const Geometry&, int, int, int64_t, bool, bool, bool, bool) { return 0; }
 
 bool open_pack(const std::string& path, Pack& p, std::string&) {
     if (path == "vision") {
@@ -76,7 +76,7 @@ bool open_pack(const std::string& path, Pack& p, std::string&) {
 }
 
 Sizing size_start(const Geometry&, KvFmt, bool, int, int64_t context, const model::LoadRequest& req,
-                  const std::vector<ExpertLayer>&, uint64_t) {
+                  const std::vector<ExpertLayer>&, uint64_t, bool) {
     Sizing z;
     if (req.kv_host_vmm) {
         z.kv_per_token = 1152;
@@ -94,7 +94,7 @@ core::ExpertTier::Reserve tier_reserve(const Sizing&) {
     return r;
 }
 uint64_t cell_bytes(const Geometry&, KvFmt, bool) { return 0; }
-uint64_t scratch_bytes(const Geometry&, int, int, int64_t, bool) { return 0; }
+uint64_t scratch_bytes(const Geometry&, int, int, int64_t, bool, bool) { return 0; }
 uint64_t ImageEncoder::staged_bytes(const Geometry&) { return 0; }
 uint64_t draft_head_bytes(const Geometry&, size_t) { return 0; }
 std::string read_draft_ids(int, std::vector<int32_t>&, std::string&, std::string&) { return {}; }

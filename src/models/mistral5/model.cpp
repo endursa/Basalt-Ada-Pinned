@@ -82,7 +82,7 @@ int verify_window_rows(const model::LoadRequest& req, int drafts) {
 }
 
 Sizing size_start(const Geometry& g, KvFmt kv, bool mtp, int drafts, int64_t context, const model::LoadRequest& req,
-                  const std::vector<ExpertLayer>& layers, uint64_t free_b) {
+                  const std::vector<ExpertLayer>& layers, uint64_t free_b, bool embed_file) {
     Sizing z;
     z.slots = std::max(1, req.sessions);
     z.batch_rows = z.slots > 1 ? std::max(kRows, model::batch_window_rows(z.slots, drafts + 1, kBatchCap)) : 0;
@@ -110,7 +110,7 @@ Sizing size_start(const Geometry& g, KvFmt kv, bool mtp, int drafts, int64_t con
     const uint64_t all_states = (uint64_t) z.slots * state + state_slack;
     z.pool = z.cells + all_states;
     const uint64_t need_states = kv_host_vmm ? all_states : core::policy::slot_state_room(state, z.slots, req.diag_tier_frozen);
-    z.need = z.cells + need_states + batch_bytes(g, z.batch_rows, z.verify_rows, context) + kModuleRoom;
+    z.need = z.cells + need_states + batch_bytes(g, z.batch_rows, z.verify_rows, context, true, true, true, embed_file) + kModuleRoom;
     uint64_t one_each = 0;
     for (const ExpertLayer& el : layers) {
         const uint64_t aligned = (el.blob_bytes + 255) / 256 * 256;
@@ -207,6 +207,7 @@ Mistral5Model::~Mistral5Model() {
     if (tier_rows_) cudaFreeHost(tier_rows_);
     if (dctx_host_) cudaFreeHost(dctx_host_);
     for (void* p : dev_[0]) cudaFree(p);
+    embed_file_.reset();
     if (embd_host_) cudaFreeHost(embd_host_);
     if (fd_ >= 0) platform::close_fd(fd_);
 }
@@ -252,6 +253,7 @@ uint64_t draft_head_bytes(const Geometry& g, size_t ids) {
     if (ids)
         sum += core::cuda_malloc_bytes(mx8_bytes(rows, g.n_embd)) + core::cuda_malloc_bytes((uint64_t) rows * 4) +
                core::cuda_malloc_bytes((uint64_t) kDraftCtxRows * 4);
+    if (embed_from_file(true, ids)) sum += core::cuda_malloc_bytes(EmbedFile::card_bytes(g.n_vocab, (int) g.n_embd, kDraftCtxRows));
     return sum;
 }
 
@@ -287,6 +289,7 @@ bool Mistral5Model::draft_vocab(std::string& err) {
     }
     dhead_[0] = {w, n, K};
     dmap_[0] = map;
+    if (embed_file_ && !embed_file_->draft_init(ids.data(), dbase_, kDraftCtxRows, [&](uint64_t b) { return device_buf(b); }, err)) return false;
     basalt::log::info("basalt mistral5", "draft head: %lld of %d tokens (%s, %.0f MiB)", (long long) n, V, path.c_str(),
                       (double) mx8_bytes(n, K) / 1048576.0);
     return true;
@@ -312,6 +315,7 @@ void Mistral5Model::draft_ctx(const int32_t* prompt, int64_t n, int32_t pick, vo
     cudaMemcpyAsync(dctx_ids_[0] + (at - dbase_), dctx_host_ + (at - dbase_), (size_t) k * 4, cudaMemcpyHostToDevice, s);
     kernels::gather_rows(head_[0].w, rb, dctx_ids_[0] + (at - dbase_), k, const_cast<uint8_t*>(dhead_[0].w) + at * rb, s);
     basalt::kernels::mx_screen_pack_rows(dhead_[0].w, (int) head_[0].K, dhead_[0].rows, at, k, head_screen_[0], s);
+    if (embed_file_) embed_file_->draft_put(ids.data(), at - dbase_, k, s);
     cudaMemcpyAsync(dmap_[0] + at, dctx_ids_[0] + (at - dbase_), (size_t) k * 4, cudaMemcpyDeviceToDevice, s);
 }
 
@@ -503,17 +507,28 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     {
         const TensorRef* t = pack_.find("token_embd");
         if (!t || t->type != kTypeBF16 || t->bytes != (uint64_t) V * E * 2) return fail("token_embd is not BF16 [n_vocab][n_embd]");
-        core::LoadItem it;
-        it.file = file;
-        it.off = t->offset;
-        it.bytes = t->bytes;
-        core::MappedTable embd;
-        if (!core::alloc_mapped_or_vram(t->bytes, it, "basalt mistral5", "the token embedding",
-                                        [&](uint64_t b) { return device_buf(b); }, embd, err))
-            return fail(err);
-        embd_host_ = static_cast<uint16_t*>(embd.host);
-        embd_dev_ = static_cast<uint16_t*>(embd.dev);
-        reads.add(it);
+        std::vector<int32_t> ids;
+        const bool drafter = g.mtp_layers > 0 && req.spec >= 2;
+        if (std::string p, note; embed_file_asked() && drafter)
+            if (const std::string e = read_draft_ids((int) V, ids, p, note); !e.empty()) return fail(e);
+        if (embed_from_file(drafter, ids.size())) {
+            embed_file_ = std::make_unique<EmbedFile>();
+            if (!embed_file_->open(path, t->offset, V, (int) E, PromptPath::kMaxChunk, err)) return fail(err);
+        } else {
+            if (embed_file_asked())
+                basalt::log::warn("basalt mistral5", "BASALT_MISTRAL5_EMBED_FILE needs a subset draft vocabulary: the embedding stays in RAM");
+            core::LoadItem it;
+            it.file = file;
+            it.off = t->offset;
+            it.bytes = t->bytes;
+            core::MappedTable embd;
+            if (!core::alloc_mapped_or_vram(t->bytes, it, "basalt mistral5", "the token embedding",
+                                            [&](uint64_t b) { return device_buf(b); }, embd, err))
+                return fail(err);
+            embd_host_ = static_cast<uint16_t*>(embd.host);
+            embd_dev_ = static_cast<uint16_t*>(embd.dev);
+            reads.add(it);
+        }
     }
     // Pack all dense weights into one 256-byte-aligned arena to avoid per-tensor 2 MiB CUDA allocation rounding.
     {
@@ -615,7 +630,7 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     // each beside). The start's placement leaves room for one slot's (continuous.md): the others' map as they run, out of
     // the expert tier's slots when the card is short (Session::ensure), unless the tier is frozen and cannot give any up:
     // then every slot's state is left free at the start.
-    const Sizing sz = size_start(g, kv_, mtp_, drafts_, want, req, pack_.experts, free_b);
+    const Sizing sz = size_start(g, kv_, mtp_, drafts_, want, req, pack_.experts, free_b, embed_file_ != nullptr);
     slots_ = sz.slots;
     batch_rows_ = sz.batch_rows;
     verify_rows_ = sz.verify_rows;
@@ -625,7 +640,7 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     basalt::log::info("basalt mistral5", "%d slot%s: KV pool %.0f MiB (cells %.0f%s, a slot's state %.0f), shared scratch %.0f MiB",
                       slots_, slots_ > 1 ? "s" : "", (double) kv_pool_[0].pool.budget() / 1048576.0, (double) cells / 1048576.0,
                       kv_host_vmm_ ? " host-VMM" : "", (double) slot_bytes(g, mtp_, verify_rows_) / 1048576.0,
-                      (double) batch_bytes(g, batch_rows_, verify_rows_, want) / 1048576.0);
+                      (double) batch_bytes(g, batch_rows_, verify_rows_, want, true, true, true, embed_file_ != nullptr) / 1048576.0);
     const uint64_t reserved = (uint64_t) reserve.mib * kMiB;
     if (need + reserved > free_b)
         return {model::Status::Error, core::refuse_settings(models::context_room_refusal(want, need + reserved, reserved, free_b))};
@@ -638,6 +653,9 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
         if (!vhead_scr_) return fail("the verify head's 2-bit copy: " + std::to_string(pb >> 20) + " MiB");
         basalt::log::info("basalt mistral5", "verify head: a 2-bit copy of its %lld rows, %.0f MiB", (long long) V, (double) pb / (double) kMiB);
     }
+    if (embed_file_)
+        basalt::log::info("basalt mistral5", "token embedding: read from the file, %.0f MiB page-locked for the drafter's rows and the staging",
+                          (double) embed_file_->pinned_bytes() / (double) kMiB);
     if (!open_tier(req, sz, reads, err)) return fail(err);
     uint64_t on_card = 0;
     for (const core::ExpertTier::CardSlots& c : tier_->slots_by_card()) on_card += c.bytes;
@@ -647,7 +665,7 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
                       "%.2f GiB in RAM, embedding %.2f GiB in %s; context %lld, %s KV%s",
                       (double) weight_bytes_ / (double) kGiB, mx4 ? "MXFP4" : "GGUF", (double) on_card / (double) kGiB,
                       (long long) (tier_->gpu_slots() / layers), g.n_expert, (double) tier_->ram_bytes() / (double) kGiB,
-                      (double) V * E * 2 / (double) kGiB, embd_host_ ? "RAM" : "VRAM", (long long) ctx_,
+                      (double) V * E * 2 / (double) kGiB, embed_file_ ? "the file" : embd_host_ ? "RAM" : "VRAM", (long long) ctx_,
                       kv_name(kv_), mtp_ ? (", MTP drafts " + std::to_string(drafts_)).c_str() : "");
     return {};
 }
