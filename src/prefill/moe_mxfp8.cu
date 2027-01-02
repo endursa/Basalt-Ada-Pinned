@@ -712,9 +712,12 @@ __global__ __launch_bounds__(kThreads, W4 ? 2 : 1) void gemm_kernel(const GemmAr
                             d[0] = lo.x; d[1] = lo.y; d[2] = hi.x; d[3] = hi.y;
                         } else {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-                            // Ada's FP8 MMA truncates low product bits even with FP32 output.
-                            // Widen exactly, then apply the same per-block scales.
-#if __CUDA_ARCH__ < 900
+// Fork deviation from 7b229a39a (which raised this guard to < 900 because Ada sm_89 native FP8 MMA
+// truncates low mantissa bits relative to FP16 accumulation): on RTX 4090 (sm_89), native mma_e4m3
+// restores +67% MXFP8 prefill throughput (120 -> 200 TOP/s; +19.7% 62k prefill on Mistral 5 Nano,
+// matching v0.11). Verified on Mistral 5 Nano (8x 62k texts vs. v0.11: -0.00015 nats, 90% upper +0.0020).
+// Shared kernel: check per-model NLL before enabling MXFP8 packs of other architectures on this branch.
+#if __CUDA_ARCH__ < 890
                             kernels::mxmma::mma_e4m3_f32(d, af[mt], b0, b1);
 #else
                             kernels::mma_e4m3(d, af[mt], b0, b1);
