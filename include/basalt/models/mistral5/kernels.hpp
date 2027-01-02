@@ -515,6 +515,8 @@ void gdp_gate_norm_mxfp8(const float* x, const float* gate, int64_t ld, const fl
 /// recurrence (~3e-3 relative state error vs FP64) using caller-owned device scratch (`scratch`, `scratch_bytes`) in
 /// strips with zero internal allocations. Falls back to `gdp_scan_prompt_tp2` if `rows < 64`, `n != 3`, or `scratch`
 /// is null / too small.
+/// True when the active device supports the sm_90+ chunk-16 tensor-core GDP prompt scan.
+bool gdp_scan_tc_supported();
 /// Scratch bytes for `gdp_scan_tc_prompt` holding `chunks` chunk-16 records across `s.heads`.
 size_t gdp_scan_tc_prompt_strip_bytes(const GdpShape& s, int chunks);
 /// True when `gdp_scan_tc_prompt` accepts the given strided FP32-`conv`, direct-`ab` (`gdp_gram` bypassed),

@@ -20,6 +20,7 @@ namespace basalt::models::mistral5 {
 bool PromptPath::alloc_gdp_tc_buf(bool protect, uint64_t loan_pool, uint64_t margin, uint64_t& untouched, std::string& err) {
     loan_pool &= ~uint64_t(255);
     gdp_tc_scr_ = nullptr, gdp_tc_bytes_ = 0, untouched = loan_pool;
+    if (!gdp_scan_tc_supported()) return true;
     const Geometry& g = m_.geo();
     const int chunks = gdp_tc_choose_chunks(rows_, g.gdp.n, g.gdp.heads, boundary_ >= 0);
     const uint64_t b = chunks ? gdp_scan_tc_prompt_strip_bytes(g.gdp, chunks) : 0;

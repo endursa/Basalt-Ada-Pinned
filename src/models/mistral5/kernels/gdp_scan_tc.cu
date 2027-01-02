@@ -743,6 +743,10 @@ void launch_stage_ab(const float* conv, int64_t ld, const float* ab, int64_t ld_
 
 }  // namespace
 
+bool gdp_scan_tc_supported() {
+    return tc_device_supported();
+}
+
 size_t gdp_scan_tc_prompt_strip_bytes(const GdpShape& s, int chunks) {
     return (size_t) gdp_tc_strip_bytes(s.heads, chunks);
 }
