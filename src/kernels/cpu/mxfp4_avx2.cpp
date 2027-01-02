@@ -234,7 +234,8 @@ void rows(const uint8_t* w, int n_embd, int n_ff, const float* const* ff, float*
                     const int col = cg * 32 + j;
                     if constexpr (RP == 32) {
                         static_assert(NT == 2 && V == 4);
-                        const float f0 = ff[0][col], f1 = ff[1][col];
+                        const __m256 a0 = _mm256_set1_ps(ff[0][col]);
+                        const __m256 a1 = _mm256_set1_ps(ff[1][col]);
                         const __m128i q0 = _mm_loadu_si128((const __m128i*) (cp + b0));
                         const __m128i q1 = _mm_loadu_si128((const __m128i*) (cp + b0 + 16));
                         const __m128i n0 = hi_half ? _mm_srli_epi16(q0, 4) : q0;
@@ -243,20 +244,10 @@ void rows(const uint8_t* w, int n_embd, int n_ff, const float* const* ff, float*
                         const __m128i w1 = _mm_shuffle_epi8(values, _mm_and_si128(n1, m4b));
                         const __m256 wv0 = cvt8(w0, 0), wv1 = cvt8(w0, 1);
                         const __m256 wv2 = cvt8(w1, 0), wv3 = cvt8(w1, 1);
-                        if (f0 != 0.0f) {
-                            const __m256 a0 = _mm256_set1_ps(f0);
-                            g0 = _mm256_fmadd_ps(wv0, a0, g0);
-                            g1 = _mm256_fmadd_ps(wv1, a0, g1);
-                            g2 = _mm256_fmadd_ps(wv2, a0, g2);
-                            g3 = _mm256_fmadd_ps(wv3, a0, g3);
-                        }
-                        if (f1 != 0.0f) {
-                            const __m256 a1 = _mm256_set1_ps(f1);
-                            g4 = _mm256_fmadd_ps(wv0, a1, g4);
-                            g5 = _mm256_fmadd_ps(wv1, a1, g5);
-                            g6 = _mm256_fmadd_ps(wv2, a1, g6);
-                            g7 = _mm256_fmadd_ps(wv3, a1, g7);
-                        }
+                        g0 = _mm256_fmadd_ps(wv0, a0, g0); g4 = _mm256_fmadd_ps(wv0, a1, g4);
+                        g1 = _mm256_fmadd_ps(wv1, a0, g1); g5 = _mm256_fmadd_ps(wv1, a1, g5);
+                        g2 = _mm256_fmadd_ps(wv2, a0, g2); g6 = _mm256_fmadd_ps(wv2, a1, g6);
+                        g3 = _mm256_fmadd_ps(wv3, a0, g3); g7 = _mm256_fmadd_ps(wv3, a1, g7);
                     } else {
                         static_assert(RP == 16 && V == 2 && (NT == 3 || NT == 4));
                         const __m128i q0 = _mm_loadu_si128((const __m128i*) (cp + b0));
