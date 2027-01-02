@@ -48,7 +48,7 @@ With `--max-context 1048576` the same server also handles short chats: decode of
 | 520k tokens | 3 of 3 | 8,426 |
 | 900k tokens | 3 of 3 | 7,873 |
 
-Decode slows down as the context fills the card: roughly 70 tok/s at 300k, 40 at 520k and 20 at 900k tokens (short samples, so only a guide). In the same run 6 of 6 picture questions and 9 of 9 tool calls were right.
+Decode slows down as the context fills the card: follow-up answers of 479 to 1,479 tokens were written at 129 - 142 tok/s with 520k tokens of context and at 117 - 140 tok/s with 900k (3 runs each). The first few dozen tokens right after such a long prompt are slower, until the card holds its expert copies again. In the same run 6 of 6 picture questions and 9 of 9 tool calls were right.
 
 ### RAM on a 64 GB machine
 
